@@ -1,0 +1,14 @@
+/.venv/
+/.env
+/.env.*
+!/.env.example
+/supermax_store.db
+/supermax_store.db-*
+__pycache__/
+*.py[cod]
+/.mypy_cache/
+/.pytest_cache/
+/.ruff_cache/
+/.coverage
+/.coverage.*
+/htmlcov/

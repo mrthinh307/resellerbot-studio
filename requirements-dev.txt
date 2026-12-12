@@ -1,0 +1,6 @@
+-r requirements.txt
+
+pre-commit==4.7.0
+# Keep these versions in sync with the corresponding hook revisions.
+commitizen==4.20.1
+ruff==0.17.7
