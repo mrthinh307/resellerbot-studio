@@ -26,7 +26,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useLocale } from "@/components/locale-provider"
-import { AdminApiError, adminErrorText, adminRequest, jsonRequest } from "@/lib/admin-api"
+import { AdminApiError, adminErrorText, adminRequestForBot, jsonRequest } from "@/lib/admin-api"
 import { botsPath, productPath } from "@/lib/admin-navigation"
 
 import { type Category, CategoryForm } from "./category-form"
@@ -94,7 +94,8 @@ function isValidCounts(counts: unknown): counts is CategoryCounts {
   return STATUS_FILTERS.every(({ value }) => Number.isSafeInteger(record[value]))
 }
 
-function CategoryVisibilityDialog({ category, onClose, onSaved }: {
+function CategoryVisibilityDialog({ botId, category, onClose, onSaved }: {
+  botId: number
   category: Category
   onClose: () => void
   onSaved: () => void
@@ -113,7 +114,7 @@ function CategoryVisibilityDialog({ category, onClose, onSaved }: {
     setSaving(true)
     setError("")
     try {
-      await adminRequest(`/categories/${category.id}/visibility`, jsonRequest("PUT", { is_visible: !hide }))
+      await adminRequestForBot(botId, `/categories/${category.id}/visibility`, jsonRequest("PUT", { is_visible: !hide }))
       toast.success(t(hide ? "categories.hiddenToast" : "categories.publishedToast"))
       onSaved()
     } catch (failure) {
@@ -144,7 +145,8 @@ function CategoryVisibilityDialog({ category, onClose, onSaved }: {
   )
 }
 
-function CategoryDeleteDialog({ category, onClose, onDeleted }: {
+function CategoryDeleteDialog({ botId, category, onClose, onDeleted }: {
+  botId: number
   category: Category
   onClose: () => void
   onDeleted: () => void
@@ -160,7 +162,7 @@ function CategoryDeleteDialog({ category, onClose, onDeleted }: {
     setDeleting(true)
     setError("")
     try {
-      await adminRequest(`/categories/${category.id}`, { method: "DELETE" })
+      await adminRequestForBot(botId, `/categories/${category.id}`, { method: "DELETE" })
       toast.success(t("categories.deletedToast"))
       onDeleted()
     } catch (failure) {
@@ -208,8 +210,9 @@ function CategoryDeleteDialog({ category, onClose, onDeleted }: {
   )
 }
 
-function BulkCategoryActionDialog({ action, onClose, onCompleted }: {
+function BulkCategoryActionDialog({ action, botId, onClose, onCompleted }: {
   action: BulkAction
+  botId: number
   onClose: () => void
   onCompleted: () => void
 }) {
@@ -254,9 +257,10 @@ function BulkCategoryActionDialog({ action, onClose, onCompleted }: {
     setError("")
     try {
       if (action.type === "delete") {
-        await adminRequest("/categories/bulk-delete", jsonRequest("POST", { category_ids: action.ids }))
+        await adminRequestForBot(botId, "/categories/bulk-delete", jsonRequest("POST", { category_ids: action.ids }))
       } else {
-        await adminRequest(
+        await adminRequestForBot(
+          botId,
           "/categories/visibility",
           jsonRequest("PUT", { category_ids: action.ids, is_visible: action.type === "publish" })
         )
@@ -292,8 +296,12 @@ function BulkCategoryActionDialog({ action, onClose, onCompleted }: {
 }
 
 export function CategoryManager() {
-  const { t } = useLocale()
   const { activeBotId } = useAdminSession()
+  return <CategoryManagerForBot key={activeBotId ?? "none"} activeBotId={activeBotId} />
+}
+
+function CategoryManagerForBot({ activeBotId }: { activeBotId: number | null }) {
+  const { t } = useLocale()
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
@@ -357,7 +365,7 @@ export function CategoryManager() {
         if (query.q) {
           params.set("q", query.q)
         }
-        const page = await adminRequest<CategoryPage>(`/categories?${params}`, { signal: controller.signal })
+        const page = await adminRequestForBot<CategoryPage>(activeBotId, `/categories?${params}`, { signal: controller.signal })
         if (controller.signal.aborted) return
         if (
           !Number.isSafeInteger(page.total) ||
@@ -437,7 +445,8 @@ export function CategoryManager() {
     setListing({ status: "ready", page: { ...previousPage, items: reordered } })
     setReordering(true)
     try {
-      await adminRequest(
+      await adminRequestForBot(
+        activeBotId,
         "/categories/order",
         jsonRequest("PUT", { category_ids: reordered.map((category) => category.id) })
       )
@@ -454,7 +463,8 @@ export function CategoryManager() {
 
   async function handleInlineOrderChange(category: Category, sortOrder: number) {
     try {
-      await adminRequest(
+      await adminRequestForBot(
+        activeBotId,
         `/categories/${category.id}/order`,
         jsonRequest("PUT", { sort_order: sortOrder })
       )
@@ -668,7 +678,8 @@ export function CategoryManager() {
         </TabsContent>
       </Tabs>
 
-      {editor && <CategoryForm
+      {editor && activeBotId !== null && <CategoryForm
+        botId={activeBotId}
         category={editor === "new" ? null : editor}
         onUnauthorized={signInAgain}
         onClose={() => setEditor(null)}
@@ -677,18 +688,21 @@ export function CategoryManager() {
           loadPage(editor === "new" ? { status: "hidden", pageIndex: 0 } : {})
         }}
       />}
-      {visibility && <CategoryVisibilityDialog
+      {visibility && activeBotId !== null && <CategoryVisibilityDialog
+        botId={activeBotId}
         category={visibility}
         onClose={() => setVisibility(null)}
         onSaved={() => { setVisibility(null); loadPage() }}
       />}
-      {deleting && <CategoryDeleteDialog
+      {deleting && activeBotId !== null && <CategoryDeleteDialog
+        botId={activeBotId}
         category={deleting}
         onClose={() => setDeleting(null)}
         onDeleted={() => { setDeleting(null); loadPage() }}
       />}
-      {bulkAction && <BulkCategoryActionDialog
+      {bulkAction && activeBotId !== null && <BulkCategoryActionDialog
         action={bulkAction}
+        botId={activeBotId}
         onClose={() => setBulkAction(null)}
         onCompleted={() => { setBulkAction(null); loadPage() }}
       />}

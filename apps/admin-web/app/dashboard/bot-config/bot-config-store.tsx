@@ -12,6 +12,7 @@ import {
 } from "react"
 import { toast } from "sonner"
 
+import { useAdminSession } from "@/components/admin-session-provider"
 import { useLocale } from "@/components/locale-provider"
 import { localeTag } from "@/lib/i18n/locale"
 
@@ -104,7 +105,8 @@ export const DEFAULT_BOT_CONFIG: BotConfigState = {
   completionTemplates: DEFAULT_COMPLETION_TEMPLATES,
 }
 
-const STORAGE_KEY = "telebot_bot_config_v1"
+const LEGACY_STORAGE_KEY = "telebot_bot_config_v1"
+const STORAGE_KEY_PREFIX = "telebot_bot_config_v2"
 const TELEGRAM_TOKEN_REGEX = /^\d+:[A-Za-z0-9_-]{20,}$/
 
 export function calculateResellerPrice(sourcePriceVnd: number, markupPercent: string): number {
@@ -167,19 +169,36 @@ function mergeStoredConfig(raw: unknown): BotConfigState {
   }
 }
 
-function readStoredConfig(): BotConfigState {
+function withoutCredentials(config: BotConfigState): BotConfigState {
+  return {
+    ...config,
+    botToken: "",
+    telegramVerified: "unverified",
+    sources: config.sources.map((source) => ({ ...source, apiKey: "" })),
+  }
+}
+
+function readStoredConfig(storageKey: string): BotConfigState {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
+    window.localStorage.removeItem(LEGACY_STORAGE_KEY)
+    const raw = window.localStorage.getItem(storageKey)
     if (!raw) return cloneDefaultConfig()
-    return mergeStoredConfig(JSON.parse(raw))
+    const config = withoutCredentials(mergeStoredConfig(JSON.parse(raw)))
+    window.localStorage.setItem(storageKey, JSON.stringify(config))
+    return config
   } catch {
+    try {
+      window.localStorage.removeItem(storageKey)
+    } catch {
+      // Ignore private browsing storage errors.
+    }
     return cloneDefaultConfig()
   }
 }
 
-function writeStoredConfig(config: BotConfigState): void {
+function writeStoredConfig(storageKey: string, config: BotConfigState): void {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(config))
+    window.localStorage.setItem(storageKey, JSON.stringify(withoutCredentials(config)))
   } catch {
     // Ignore storage quota or private browsing errors in frontend preview.
   }
@@ -210,6 +229,23 @@ type BotConfigContextValue = {
 const BotConfigContext = createContext<BotConfigContextValue | null>(null)
 
 export function BotConfigProvider({ children }: { children: ReactNode }) {
+  const { user, activeBotId } = useAdminSession()
+  const storageKey = `${STORAGE_KEY_PREFIX}:${user.id}:${activeBotId ?? "none"}`
+
+  return (
+    <ScopedBotConfigProvider key={storageKey} storageKey={storageKey}>
+      {children}
+    </ScopedBotConfigProvider>
+  )
+}
+
+function ScopedBotConfigProvider({
+  children,
+  storageKey,
+}: {
+  children: ReactNode
+  storageKey: string
+}) {
   const { locale, t } = useLocale()
   const [state, setState] = useState<BotConfigState>(() => cloneDefaultConfig())
   const [savedJson, setSavedJson] = useState<string>(() => JSON.stringify(cloneDefaultConfig()))
@@ -219,7 +255,7 @@ export function BotConfigProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const timers = syncTimersRef.current
     const frameId = window.requestAnimationFrame(() => {
-      const loaded = readStoredConfig()
+      const loaded = readStoredConfig(storageKey)
       setState(loaded)
       setSavedJson(JSON.stringify(loaded))
       setHydrated(true)
@@ -230,7 +266,7 @@ export function BotConfigProvider({ children }: { children: ReactNode }) {
       timers.forEach((timer) => clearTimeout(timer))
       timers.clear()
     }
-  }, [])
+  }, [storageKey])
 
   const isDirty = useMemo(() => JSON.stringify(state) !== savedJson, [state, savedJson])
 
@@ -363,10 +399,10 @@ export function BotConfigProvider({ children }: { children: ReactNode }) {
   }, [state.botToken, t])
 
   const saveConfig = useCallback(() => {
-    writeStoredConfig(state)
+    writeStoredConfig(storageKey, state)
     setSavedJson(JSON.stringify(state))
     toast.success(t("botConfig.savedLocally"))
-  }, [state, t])
+  }, [state, storageKey, t])
 
   const resetDefaults = useCallback(() => {
     syncTimersRef.current.forEach((timer) => clearTimeout(timer))
@@ -374,10 +410,10 @@ export function BotConfigProvider({ children }: { children: ReactNode }) {
 
     const freshDefaults = cloneDefaultConfig()
     setState(freshDefaults)
-    writeStoredConfig(freshDefaults)
+    writeStoredConfig(storageKey, freshDefaults)
     setSavedJson(JSON.stringify(freshDefaults))
     toast.success(t("botConfig.resetLocally"))
-  }, [t])
+  }, [storageKey, t])
 
   const value = useMemo<BotConfigContextValue>(
     () => ({

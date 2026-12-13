@@ -32,7 +32,7 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { AdminApiError, adminErrorText, adminRequest, jsonRequest } from "@/lib/admin-api"
+import { AdminApiError, adminErrorText, adminRequestForBot, jsonRequest } from "@/lib/admin-api"
 import { botsPath, categoryPath } from "@/lib/admin-navigation"
 
 import { type CategoryOption, type Product, ProductForm } from "./product-form"
@@ -109,10 +109,12 @@ function buildSearchParams(query: ProductQuery): string {
 type ReadonlyURLSearchParams = ReturnType<typeof useSearchParams>
 
 function ProductVisibilityDialog({
+  botId,
   product,
   onClose,
   onSaved,
 }: {
+  botId: number
   product: Product
   onClose: () => void
   onSaved: () => void
@@ -130,7 +132,7 @@ function ProductVisibilityDialog({
     setSaving(true)
     setError("")
     try {
-      await adminRequest(`/products/${product.id}/visibility`, jsonRequest("PUT", { is_visible: !hide }))
+      await adminRequestForBot(botId, `/products/${product.id}/visibility`, jsonRequest("PUT", { is_visible: !hide }))
       toast.success(t(hide ? "products.hiddenToast" : "products.publishedToast"))
       onSaved()
     } catch (failure) {
@@ -168,10 +170,12 @@ function ProductVisibilityDialog({
 }
 
 function ProductDeleteDialog({
+  botId,
   product,
   onClose,
   onDeleted,
 }: {
+  botId: number
   product: Product
   onClose: () => void
   onDeleted: () => void
@@ -187,7 +191,7 @@ function ProductDeleteDialog({
     setDeleting(true)
     setError("")
     try {
-      await adminRequest(`/products/${product.id}`, { method: "DELETE" })
+      await adminRequestForBot(botId, `/products/${product.id}`, { method: "DELETE" })
       toast.success(t("products.deletedToast"))
       onDeleted()
     } catch (failure) {
@@ -222,10 +226,12 @@ function ProductDeleteDialog({
 
 function BulkProductActionDialog({
   action,
+  botId,
   onClose,
   onCompleted,
 }: {
   action: BulkAction
+  botId: number
   onClose: () => void
   onCompleted: () => void
 }) {
@@ -270,9 +276,10 @@ function BulkProductActionDialog({
     setError("")
     try {
       if (action.type === "delete") {
-        await adminRequest("/products/bulk-delete", jsonRequest("POST", { product_ids: action.ids }))
+        await adminRequestForBot(botId, "/products/bulk-delete", jsonRequest("POST", { product_ids: action.ids }))
       } else {
-        await adminRequest(
+        await adminRequestForBot(
+          botId,
           "/products/visibility",
           jsonRequest("PUT", { product_ids: action.ids, is_visible: action.type === "publish" })
         )
@@ -308,8 +315,12 @@ function BulkProductActionDialog({
 }
 
 export function ProductManager() {
-  const { t } = useLocale()
   const { activeBotId } = useAdminSession()
+  return <ProductManagerForBot key={activeBotId ?? "none"} activeBotId={activeBotId} />
+}
+
+function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
+  const { t } = useLocale()
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
@@ -358,7 +369,7 @@ export function ProductManager() {
     const controller = new AbortController()
     async function loadCategories() {
       try {
-        const options = await adminRequest<CategoryOption[]>("/categories/options", {
+        const options = await adminRequestForBot<CategoryOption[]>(activeBotId, "/categories/options", {
           signal: controller.signal,
         })
         if (controller.signal.aborted) return
@@ -387,7 +398,7 @@ export function ProductManager() {
         if (query.categoryId !== null) params.set("category_id", String(query.categoryId))
         if (query.q !== "") params.set("q", query.q)
 
-        const page = await adminRequest<ProductPage>(`/products?${params}`, {
+        const page = await adminRequestForBot<ProductPage>(activeBotId, `/products?${params}`, {
           signal: controller.signal,
         })
         if (controller.signal.aborted) return
@@ -506,7 +517,8 @@ export function ProductManager() {
     setListing({ status: "ready", page: { ...previousPage, items: reordered } })
     setReordering(true)
     try {
-      await adminRequest(
+      await adminRequestForBot(
+        activeBotId,
         "/products/order",
         jsonRequest("PUT", { product_ids: reordered.map((product) => product.id) })
       )
@@ -523,7 +535,8 @@ export function ProductManager() {
 
   async function handleOrderChange(product: Product, newOrder: number): Promise<boolean> {
     try {
-      await adminRequest(
+      await adminRequestForBot(
+        activeBotId,
         `/products/${product.id}/order`,
         jsonRequest("PUT", { sort_order: newOrder })
       )
@@ -812,6 +825,7 @@ export function ProductManager() {
 
       {editor && categoryOptions && (
         <ProductForm
+          botId={activeBotId}
           product={editor === "new" ? null : editor}
           categoryOptions={categoryOptions}
           defaultCategoryId={query.categoryId}
@@ -830,6 +844,7 @@ export function ProductManager() {
       )}
       {visibility && (
         <ProductVisibilityDialog
+          botId={activeBotId}
           product={visibility}
           onClose={() => setVisibility(null)}
           onSaved={() => {
@@ -840,6 +855,7 @@ export function ProductManager() {
       )}
       {deleting && (
         <ProductDeleteDialog
+          botId={activeBotId}
           product={deleting}
           onClose={() => setDeleting(null)}
           onDeleted={() => {
@@ -851,6 +867,7 @@ export function ProductManager() {
       {bulkAction && (
         <BulkProductActionDialog
           action={bulkAction}
+          botId={activeBotId}
           onClose={() => setBulkAction(null)}
           onCompleted={() => {
             setBulkAction(null)

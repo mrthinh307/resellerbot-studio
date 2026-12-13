@@ -10,7 +10,7 @@ import { useLocale } from "@/components/locale-provider"
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import { AdminApiError, adminErrorText, adminRequest, jsonRequest } from "@/lib/admin-api"
+import { AdminApiError, adminErrorText, adminRequestForBot, jsonRequest } from "@/lib/admin-api"
 
 export type Category = {
   id: number
@@ -21,7 +21,8 @@ export type Category = {
   product_count: number
 }
 
-export function CategoryForm({ category, onClose, onSaved, onUnauthorized }: {
+export function CategoryForm({ botId, category, onClose, onSaved, onUnauthorized }: {
+  botId: number
   category: Category | null
   onClose: () => void
   onSaved: () => void
@@ -68,7 +69,7 @@ export function CategoryForm({ category, onClose, onSaved, onUnauthorized }: {
     setSaving(true)
     setError("")
     try {
-      await adminRequest(category ? `/categories/${category.id}` : "/categories", jsonRequest(category ? "PUT" : "POST", {
+      await adminRequestForBot(botId, category ? `/categories/${category.id}` : "/categories", jsonRequest(category ? "PUT" : "POST", {
         name_vi: trimmedVi,
         name_en: trimmedEn,
         sort_order: Number(fields.get("sort_order")),
