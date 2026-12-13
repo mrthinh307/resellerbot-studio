@@ -1,0 +1,1212 @@
+import re
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from secrets import token_urlsafe
+from typing import Annotated, Literal
+
+from aiogram import Bot
+from aiogram.exceptions import TelegramNetworkError, TelegramUnauthorizedError
+from aiogram.utils.token import TokenValidationError
+from fastapi import Body, Depends, FastAPI, HTTPException, Path, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictInt, field_validator
+from sqlalchemy.engine import URL
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from telebot_studio.admin_api.auth import COOKIE_NAME, SESSION_TTL, AdminAuth, hash_password
+from telebot_studio.admin_api.settings import AdminSettings, load_admin_settings
+from telebot_studio.catalog_admin import (
+    CategoryChange,
+    CategoryOperation,
+    ProductChange,
+    ProductOperation,
+    category_name,
+    product_description,
+    product_name,
+)
+from telebot_studio.config import load_database_url
+from telebot_studio.db.admin_sessions import AdminSessionRepository, SessionAuthRow
+from telebot_studio.db.catalog import (
+    CatalogRepository,
+    CategoryDeleteResult,
+    ProductAdminRow,
+    ProductSaveStatus,
+)
+from telebot_studio.db.engine import database_engine
+from telebot_studio.db.migrations import upgrade_database
+from telebot_studio.db.models import BotInstance, CatalogCategory, PlatformUser
+from telebot_studio.db.platform import (
+    BotCreateStatus,
+    BotDeleteStatus,
+    BotVerificationStatus,
+    BotWithCounts,
+    PlatformRepository,
+    TenantCreateStatus,
+    TenantWithDetails,
+    UserCreateStatus,
+)
+from telebot_studio.security.secrets import SecretCipher, mask_secret
+
+PREFIX = "/api/admin"
+CategoryId = Annotated[int, Path(ge=1, le=2**63 - 1)]
+ProductId = Annotated[int, Path(ge=1, le=2**63 - 1)]
+BotId = Annotated[int, Path(ge=1, le=2**63 - 1)]
+TenantId = Annotated[int, Path(ge=1, le=2**63 - 1)]
+UserId = Annotated[int, Path(ge=1, le=2**63 - 1)]
+PositiveId = Annotated[int, Field(ge=1, le=2**63 - 1)]
+
+_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+@dataclass(frozen=True)
+class TelegramBotIdentity:
+    telegram_bot_id: int
+    username: str | None
+
+
+TokenVerifier = Callable[[str], Awaitable[TelegramBotIdentity]]
+
+
+async def default_token_verifier(token: str) -> TelegramBotIdentity:
+    try:
+        async with Bot(token) as bot:
+            profile = await bot.get_me()
+    except (TokenValidationError, TelegramUnauthorizedError):
+        raise HTTPException(400, detail="invalid_bot_token") from None
+    except TelegramNetworkError:
+        raise HTTPException(502, detail="telegram_unreachable") from None
+    return TelegramBotIdentity(telegram_bot_id=profile.id, username=profile.username)
+
+
+def _unique_positive_ids(value: list[int]) -> list[int]:
+    if len(set(value)) != len(value):
+        raise ValueError("Duplicate IDs")
+    return value
+
+
+def _validate_slug(value: str) -> str:
+    cleaned = value.strip().lower()
+    if not _SLUG_RE.fullmatch(cleaned):
+        raise ValueError("Invalid slug")
+    return cleaned
+
+
+def _validate_email(value: str) -> str:
+    cleaned = value.strip().casefold()
+    if len(cleaned) > 254 or not _EMAIL_RE.fullmatch(cleaned):
+        raise ValueError("Invalid email")
+    return cleaned
+
+
+def _validate_nonempty_name(value: str, max_len: int = 120) -> str:
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > max_len:
+        raise ValueError("Invalid name")
+    return cleaned
+
+
+class LoginForm(BaseModel):
+    email: str = Field(min_length=1, max_length=254)
+    password: SecretStr = Field(min_length=1, max_length=256)
+
+
+class ActiveBotForm(BaseModel):
+    bot_id: PositiveId
+
+
+class ChangePasswordForm(BaseModel):
+    current_password: SecretStr = Field(min_length=1, max_length=256)
+    new_password: SecretStr = Field(min_length=8, max_length=256)
+
+
+class SessionUserView(BaseModel):
+    id: int
+    email: str
+    display_name: str
+    role: str
+    tenant_id: int | None
+    telegram_user_id: int | None
+
+
+class BotSummaryView(BaseModel):
+    id: int
+    tenant_id: int
+    name: str
+    slug: str
+    telegram_username: str | None
+    status: str
+    has_token: bool
+    is_verified: bool
+
+
+class AdminSessionView(BaseModel):
+    user: SessionUserView
+    active_bot_id: int | None
+    bots: list[BotSummaryView]
+
+
+class BotCreateForm(BaseModel):
+    name: str
+    slug: str
+    bot_token: SecretStr | None = None
+    owner_telegram_id: StrictInt | None = Field(default=None, ge=1, le=2**63 - 1)
+    status: Literal["draft", "active", "paused"] = "draft"
+    tenant_id: PositiveId | None = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return _validate_nonempty_name(value)
+
+    @field_validator("slug")
+    @classmethod
+    def validate_slug(cls, value: str) -> str:
+        return _validate_slug(value)
+
+
+class BotUpdateForm(BaseModel):
+    name: str
+    owner_telegram_id: StrictInt | None = Field(default=None, ge=1, le=2**63 - 1)
+    status: Literal["draft", "active", "paused"]
+    bot_token: SecretStr | None = None
+    clear_token: StrictBool = False
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return _validate_nonempty_name(value)
+
+
+class BotVerifyTokenForm(BaseModel):
+    bot_token: SecretStr | None = None
+
+
+class BotView(BaseModel):
+    id: int
+    tenant_id: int
+    tenant_name: str
+    tenant_slug: str
+    name: str
+    slug: str
+    has_token: bool
+    token_masked: str | None
+    telegram_bot_id: int | None
+    telegram_username: str | None
+    owner_telegram_id: int | None
+    status: str
+    enabled_modules: list[str]
+    category_count: int
+    product_count: int
+
+
+class PlatformUserView(BaseModel):
+    id: int
+    email: str
+    display_name: str
+    role: str
+    tenant_id: int | None
+    telegram_user_id: int | None
+    is_active: bool
+
+
+class TenantView(BaseModel):
+    id: int
+    slug: str
+    name: str
+    status: str
+    max_bots: int
+    bot_count: int
+    users: list[PlatformUserView]
+
+
+class TenantCreateForm(BaseModel):
+    name: str
+    slug: str
+    max_bots: StrictInt = Field(default=1, ge=1, le=100)
+    owner_display_name: str
+    owner_email: str
+    owner_password: SecretStr = Field(min_length=8, max_length=256)
+    owner_telegram_user_id: StrictInt | None = Field(default=None, ge=1, le=2**63 - 1)
+
+    @field_validator("name", "owner_display_name")
+    @classmethod
+    def validate_names(cls, value: str) -> str:
+        return _validate_nonempty_name(value)
+
+    @field_validator("slug")
+    @classmethod
+    def validate_slug(cls, value: str) -> str:
+        return _validate_slug(value)
+
+    @field_validator("owner_email")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        return _validate_email(value)
+
+
+class TenantUpdateForm(BaseModel):
+    name: str
+    max_bots: StrictInt = Field(ge=1, le=100)
+    status: Literal["active", "suspended"]
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return _validate_nonempty_name(value)
+
+
+class TenantUserCreateForm(BaseModel):
+    email: str
+    display_name: str
+    password: SecretStr = Field(min_length=8, max_length=256)
+    telegram_user_id: StrictInt | None = Field(default=None, ge=1, le=2**63 - 1)
+
+    @field_validator("display_name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return _validate_nonempty_name(value)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        return _validate_email(value)
+
+
+class TenantUserUpdateForm(BaseModel):
+    display_name: str | None = None
+    is_active: StrictBool | None = None
+    new_password: SecretStr | None = Field(default=None, min_length=8, max_length=256)
+    telegram_user_id: StrictInt | None = Field(default=None, ge=1, le=2**63 - 1)
+    update_telegram_user_id: StrictBool = False
+
+    @field_validator("display_name")
+    @classmethod
+    def validate_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _validate_nonempty_name(value)
+
+
+class CategoryForm(BaseModel):
+    name_vi: str
+    name_en: str
+    sort_order: StrictInt = Field(default=0, ge=0, le=2**31 - 1)
+
+    @field_validator("name_vi", "name_en")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return category_name(value)
+
+
+class CategoryOrder(BaseModel):
+    sort_order: StrictInt = Field(ge=0, le=2**31 - 1)
+
+
+class VisibilityForm(BaseModel):
+    is_visible: StrictBool
+
+
+class CategoryIdsForm(BaseModel):
+    category_ids: list[PositiveId] = Field(min_length=1, max_length=100)
+
+    @field_validator("category_ids")
+    @classmethod
+    def validate_unique_ids(cls, value: list[int]) -> list[int]:
+        return _unique_positive_ids(value)
+
+
+class CategoryBulkVisibility(CategoryIdsForm):
+    is_visible: StrictBool
+
+
+class CategoryView(CategoryForm):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    is_visible: bool
+    product_count: int = 0
+
+
+class CategoryOption(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name_vi: str
+    name_en: str
+    is_visible: bool
+
+
+class StatusCounts(BaseModel):
+    all: int
+    published: int
+    hidden: int
+
+
+class CategoryPage(BaseModel):
+    items: list[CategoryView]
+    total: int
+    has_more: bool
+    counts: StatusCounts
+
+
+class ProductIdsForm(BaseModel):
+    product_ids: list[PositiveId] = Field(min_length=1, max_length=100)
+
+    @field_validator("product_ids")
+    @classmethod
+    def validate_unique_ids(cls, value: list[int]) -> list[int]:
+        return _unique_positive_ids(value)
+
+
+class ProductBulkVisibility(ProductIdsForm):
+    is_visible: StrictBool
+
+
+class ProductForm(BaseModel):
+    category_id: PositiveId
+    name_vi: str
+    name_en: str
+    description_vi: str = ""
+    description_en: str = ""
+    price_vnd: StrictInt = Field(ge=1, le=2**63 - 1)
+    sort_order: StrictInt = Field(default=0, ge=0, le=2**31 - 1)
+
+    @field_validator("name_vi", "name_en")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return product_name(value)
+
+    @field_validator("description_vi", "description_en")
+    @classmethod
+    def validate_description(cls, value: str) -> str:
+        return product_description(value)
+
+
+class ProductView(ProductForm):
+    id: int
+    is_visible: bool
+    category_name_en: str
+    category_name_vi: str
+    category_is_visible: bool
+
+
+class ProductPage(BaseModel):
+    items: list[ProductView]
+    total: int
+    has_more: bool
+    counts: StatusCounts
+
+
+def get_auth(request: Request) -> AdminAuth:
+    return request.app.state.admin_auth
+
+
+def get_catalog(request: Request) -> CatalogRepository:
+    return request.app.state.catalog
+
+
+def get_platform(request: Request) -> PlatformRepository:
+    return request.app.state.platform
+
+
+def get_sessions_repo(request: Request) -> AdminSessionRepository:
+    return request.app.state.sessions_repo
+
+
+def get_cipher(request: Request) -> SecretCipher:
+    return request.app.state.cipher
+
+
+def get_token_verifier(request: Request) -> TokenVerifier:
+    return request.app.state.token_verifier
+
+
+async def require_session(
+    request: Request, auth: Annotated[AdminAuth, Depends(get_auth)]
+) -> SessionAuthRow:
+    return await auth.require_session(request.cookies.get(COOKIE_NAME))
+
+
+async def require_super_admin(
+    session: Annotated[SessionAuthRow, Depends(require_session)],
+) -> SessionAuthRow:
+    if session.role != "super_admin":
+        raise HTTPException(403, detail="forbidden")
+    return session
+
+
+def _tenant_scope(session: SessionAuthRow) -> int | None:
+    if session.role == "super_admin":
+        return None
+    if session.tenant_id is None:
+        raise HTTPException(403, detail="forbidden")
+    return session.tenant_id
+
+
+async def resolve_active_bot(
+    request: Request,
+    session: Annotated[SessionAuthRow, Depends(require_session)],
+    platform: Annotated[PlatformRepository, Depends(get_platform)],
+) -> BotInstance:
+    scope_tenant_id = _tenant_scope(session)
+    raw_header = request.headers.get("X-Bot-Id")
+    if raw_header is not None and raw_header.strip():
+        raw_value = raw_header.strip()
+        if not (len(raw_value) <= 19 and raw_value.isascii() and raw_value.isdecimal()):
+            raise HTTPException(400, detail="invalid_bot_id")
+        requested_bot_id = int(raw_value)
+        if not (1 <= requested_bot_id <= 2**63 - 1):
+            raise HTTPException(400, detail="invalid_bot_id")
+    else:
+        requested_bot_id = session.active_bot_id
+
+    if requested_bot_id is None:
+        requested_bot_id = await platform.get_first_bot_id(tenant_id=scope_tenant_id)
+        if requested_bot_id is None:
+            raise HTTPException(400, detail="bot_required")
+
+    bot = await platform.get_bot(requested_bot_id, tenant_id=scope_tenant_id)
+    if bot is None:
+        raise HTTPException(404, detail="bot_not_found")
+    return bot
+
+
+Auth = Annotated[AdminAuth, Depends(get_auth)]
+Session = Annotated[SessionAuthRow, Depends(require_session)]
+SuperAdmin = Annotated[SessionAuthRow, Depends(require_super_admin)]
+ActiveBot = Annotated[BotInstance, Depends(resolve_active_bot)]
+Catalog = Annotated[CatalogRepository, Depends(get_catalog)]
+Platform = Annotated[PlatformRepository, Depends(get_platform)]
+SessionsRepo = Annotated[AdminSessionRepository, Depends(get_sessions_repo)]
+Cipher = Annotated[SecretCipher, Depends(get_cipher)]
+Verifier = Annotated[TokenVerifier, Depends(get_token_verifier)]
+
+
+def _user_view(user: PlatformUser) -> PlatformUserView:
+    return PlatformUserView(
+        id=user.id,
+        email=user.email,
+        display_name=user.display_name,
+        role=user.role,
+        tenant_id=user.tenant_id,
+        telegram_user_id=user.telegram_user_id,
+        is_active=user.is_active,
+    )
+
+
+def _tenant_view(details: TenantWithDetails) -> TenantView:
+    return TenantView(
+        id=details.tenant.id,
+        slug=details.tenant.slug,
+        name=details.tenant.name,
+        status=details.tenant.status,
+        max_bots=details.tenant.max_bots,
+        bot_count=details.bot_count,
+        users=[_user_view(user) for user in details.users],
+    )
+
+
+def _bot_summary(bot: BotInstance) -> BotSummaryView:
+    return BotSummaryView(
+        id=bot.id,
+        tenant_id=bot.tenant_id,
+        name=bot.name,
+        slug=bot.slug,
+        telegram_username=bot.telegram_username,
+        status=bot.status,
+        has_token=bool(bot.bot_token_encrypted),
+        is_verified=bot.telegram_bot_id is not None,
+    )
+
+
+def _bot_view(row: BotWithCounts, cipher: SecretCipher) -> BotView:
+    bot = row.bot
+    token_masked: str | None = None
+    if bot.bot_token_encrypted:
+        try:
+            token_masked = mask_secret(cipher.decrypt(bot.bot_token_encrypted))
+        except ValueError:
+            token_masked = "***"
+    return BotView(
+        id=bot.id,
+        tenant_id=bot.tenant_id,
+        tenant_name=row.tenant_name,
+        tenant_slug=row.tenant_slug,
+        name=bot.name,
+        slug=bot.slug,
+        has_token=bool(bot.bot_token_encrypted),
+        token_masked=token_masked,
+        telegram_bot_id=bot.telegram_bot_id,
+        telegram_username=bot.telegram_username,
+        owner_telegram_id=bot.owner_telegram_id,
+        status=bot.status,
+        enabled_modules=list(bot.enabled_modules),
+        category_count=row.category_count,
+        product_count=row.product_count,
+    )
+
+
+def _category_view(category: CatalogCategory, product_count: int) -> CategoryView:
+    return CategoryView(
+        id=category.id,
+        name_vi=category.name_vi,
+        name_en=category.name_en,
+        sort_order=category.sort_order,
+        is_visible=category.is_visible,
+        product_count=product_count,
+    )
+
+
+def _product_view(row: ProductAdminRow) -> ProductView:
+    product = row.product
+    return ProductView(
+        id=product.id,
+        category_id=product.category_id,
+        name_vi=product.name_vi,
+        name_en=product.name_en,
+        description_vi=product.description_vi,
+        description_en=product.description_en,
+        price_vnd=product.price_vnd,
+        sort_order=product.sort_order,
+        is_visible=product.is_visible,
+        category_name_en=row.category_name_en,
+        category_name_vi=row.category_name_vi,
+        category_is_visible=row.category_is_visible,
+    )
+
+
+async def save_category(
+    catalog: CatalogRepository, session: SessionAuthRow, change: CategoryChange
+) -> CategoryView:
+    category_id = await catalog.save_category(
+        change,
+        actor_telegram_id=session.telegram_user_id,
+        actor_user_id=session.user_id,
+    )
+    row = (
+        await catalog.get_admin_category_with_count(category_id)
+        if category_id is not None
+        else None
+    )
+    if row is None:
+        raise HTTPException(404, detail="category_not_found")
+    category, product_count = row
+    return _category_view(category, product_count)
+
+
+async def save_product(
+    catalog: CatalogRepository, session: SessionAuthRow, change: ProductChange
+) -> ProductView:
+    status, product_id = await catalog.save_product(
+        change,
+        actor_telegram_id=session.telegram_user_id,
+        actor_user_id=session.user_id,
+    )
+    if status == ProductSaveStatus.CATEGORY_NOT_FOUND:
+        raise HTTPException(404, detail="category_not_found")
+    if status == ProductSaveStatus.NOT_FOUND or product_id is None:
+        raise HTTPException(404, detail="product_not_found")
+    row = await catalog.get_admin_product(product_id)
+    if row is None:
+        raise HTTPException(404, detail="product_not_found")
+    return _product_view(row)
+
+
+def create_app(
+    settings: AdminSettings,
+    database_url: URL,
+    *,
+    token_verifier: TokenVerifier | None = None,
+) -> FastAPI:
+    verifier = token_verifier or default_token_verifier
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        async with database_engine(database_url) as engine:
+            await upgrade_database(engine)
+            sessions = async_sessionmaker(engine)
+            platform = PlatformRepository(sessions)
+            await platform.ensure_bootstrap_super_admin(
+                email=settings.email,
+                password_hash=settings.password_hash,
+                owner_telegram_id=settings.owner_id,
+            )
+            sessions_repo = AdminSessionRepository(sessions)
+            app.state.platform = platform
+            app.state.sessions_repo = sessions_repo
+            app.state.cipher = SecretCipher(settings.encryption_key)
+            app.state.admin_auth = AdminAuth(platform, sessions_repo, settings.encryption_key)
+            app.state.catalog = CatalogRepository(sessions)
+            app.state.token_verifier = verifier
+            yield
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.middleware("http")
+    async def protect_writes(request: Request, call_next) -> Response:
+        if (
+            request.method not in {"GET", "HEAD", "OPTIONS"}
+            and request.headers.get("origin") not in settings.allowed_origins
+        ):
+            return JSONResponse(
+                {"detail": "origin_not_allowed"}, 403, headers={"Cache-Control": "no-store"}
+            )
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_input(_request: Request, _error: RequestValidationError) -> JSONResponse:
+        return JSONResponse({"detail": "invalid_input"}, 422)
+
+    @app.post(f"{PREFIX}/session", status_code=204)
+    async def sign_in(form: LoginForm, request: Request, auth: Auth) -> Response:
+        token = await auth.login(
+            form.email, form.password.get_secret_value(), request.cookies.get(COOKIE_NAME)
+        )
+        response = Response(status_code=204)
+        response.set_cookie(
+            COOKIE_NAME,
+            token,
+            max_age=SESSION_TTL,
+            httponly=True,
+            samesite="lax",
+            secure=settings.secure_cookie,
+        )
+        return response
+
+    @app.get(f"{PREFIX}/session", response_model=AdminSessionView)
+    async def session_status(session: Session, platform: Platform) -> AdminSessionView:
+        scope_tenant_id = _tenant_scope(session)
+        bot_rows = await platform.list_bots_with_counts(tenant_id=scope_tenant_id)
+        bots = [_bot_summary(row.bot) for row in bot_rows]
+        bot_ids = {bot.id for bot in bots}
+        active_bot_id = session.active_bot_id if session.active_bot_id in bot_ids else None
+        if active_bot_id is None and bots:
+            active_bot_id = bots[0].id
+        return AdminSessionView(
+            user=SessionUserView(
+                id=session.user_id,
+                email=session.email,
+                display_name=session.display_name,
+                role=session.role,
+                tenant_id=session.tenant_id,
+                telegram_user_id=session.telegram_user_id,
+            ),
+            active_bot_id=active_bot_id,
+            bots=bots,
+        )
+
+    @app.put(f"{PREFIX}/session/active-bot", status_code=204)
+    async def switch_active_bot(
+        form: ActiveBotForm, session: Session, auth: Auth, platform: Platform
+    ) -> Response:
+        bot = await platform.get_bot(form.bot_id, tenant_id=_tenant_scope(session))
+        if bot is None:
+            raise HTTPException(404, detail="bot_not_found")
+        await auth.set_active_bot(session, bot.id)
+        return Response(status_code=204)
+
+    @app.put(f"{PREFIX}/session/password", status_code=204)
+    async def update_own_password(
+        form: ChangePasswordForm, session: Session, auth: Auth
+    ) -> Response:
+        await auth.change_password(
+            session,
+            form.current_password.get_secret_value(),
+            form.new_password.get_secret_value(),
+        )
+        return Response(status_code=204)
+
+    @app.delete(f"{PREFIX}/session", status_code=204)
+    async def sign_out(request: Request, auth: Auth) -> Response:
+        await auth.logout(request.cookies.get(COOKIE_NAME))
+        response = Response(status_code=204)
+        response.delete_cookie(
+            COOKIE_NAME, httponly=True, samesite="lax", secure=settings.secure_cookie
+        )
+        return response
+
+    # Bot Management Endpoints
+    @app.get(f"{PREFIX}/bots")
+    async def list_bots(
+        session: Session,
+        platform: Platform,
+        cipher: Cipher,
+        tenant_id: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
+    ) -> list[BotView]:
+        scope_tenant_id = _tenant_scope(session)
+        filter_tenant_id = tenant_id if scope_tenant_id is None else scope_tenant_id
+        rows = await platform.list_bots_with_counts(tenant_id=filter_tenant_id)
+        return [_bot_view(row, cipher) for row in rows]
+
+    @app.post(f"{PREFIX}/bots", status_code=201)
+    async def create_bot(
+        form: BotCreateForm,
+        session: Session,
+        platform: Platform,
+        cipher: Cipher,
+    ) -> BotView:
+        if session.role == "super_admin":
+            target_tenant_id = form.tenant_id or 1
+        else:
+            if session.tenant_id is None or (
+                form.tenant_id is not None and form.tenant_id != session.tenant_id
+            ):
+                raise HTTPException(403, detail="forbidden")
+            target_tenant_id = session.tenant_id
+
+        raw_token = form.bot_token.get_secret_value().strip() if form.bot_token else ""
+        encrypted_token = cipher.encrypt(raw_token) if raw_token else None
+        status, created = await platform.create_bot(
+            target_tenant_id,
+            name=form.name,
+            slug=form.slug,
+            bot_token_encrypted=encrypted_token,
+            owner_telegram_id=form.owner_telegram_id,
+            status=form.status,
+            webhook_secret=token_urlsafe(24),
+        )
+        if status == BotCreateStatus.TENANT_NOT_FOUND:
+            raise HTTPException(404, detail="tenant_not_found")
+        if status == BotCreateStatus.TENANT_SUSPENDED:
+            raise HTTPException(403, detail="account_disabled")
+        if status == BotCreateStatus.QUOTA_EXCEEDED:
+            raise HTTPException(409, detail="quota_exceeded")
+        if status == BotCreateStatus.SLUG_EXISTS or created is None:
+            raise HTTPException(409, detail="slug_exists")
+        return _bot_view(created, cipher)
+
+    @app.put(f"{PREFIX}/bots/{{bot_id}}")
+    async def update_bot(
+        bot_id: BotId,
+        form: BotUpdateForm,
+        session: Session,
+        platform: Platform,
+        cipher: Cipher,
+    ) -> BotView:
+        scope_tenant_id = _tenant_scope(session)
+        raw_token = form.bot_token.get_secret_value().strip() if form.bot_token else ""
+        if form.clear_token:
+            update_token = True
+            encrypted_token: str | None = None
+        elif raw_token:
+            update_token = True
+            encrypted_token = cipher.encrypt(raw_token)
+        else:
+            update_token = False
+            encrypted_token = None
+
+        updated = await platform.update_bot(
+            bot_id,
+            tenant_id=scope_tenant_id,
+            name=form.name,
+            owner_telegram_id=form.owner_telegram_id,
+            status=form.status,
+            bot_token_encrypted=encrypted_token,
+            update_token=update_token,
+        )
+        if updated is None:
+            raise HTTPException(404, detail="bot_not_found")
+        return _bot_view(updated, cipher)
+
+    @app.post(f"{PREFIX}/bots/{{bot_id}}/verify-token")
+    async def verify_bot_token(
+        bot_id: BotId,
+        session: Session,
+        platform: Platform,
+        cipher: Cipher,
+        token_verifier_fn: Verifier,
+        form: BotVerifyTokenForm | None = Body(default=None),
+    ) -> BotView:
+        scope_tenant_id = _tenant_scope(session)
+        bot = await platform.get_bot(bot_id, tenant_id=scope_tenant_id)
+        if bot is None:
+            raise HTTPException(404, detail="bot_not_found")
+
+        override_token = (
+            form.bot_token.get_secret_value().strip() if form and form.bot_token else ""
+        )
+        if override_token:
+            plain_token = override_token
+            encrypted_override: str | None = cipher.encrypt(override_token)
+        elif bot.bot_token_encrypted:
+            try:
+                plain_token = cipher.decrypt(bot.bot_token_encrypted)
+            except ValueError:
+                raise HTTPException(400, detail="bot_token_unreadable") from None
+            encrypted_override = None
+        else:
+            raise HTTPException(400, detail="bot_token_missing")
+
+        identity = await token_verifier_fn(plain_token)
+        status, updated = await platform.save_bot_verification(
+            bot_id,
+            telegram_bot_id=identity.telegram_bot_id,
+            telegram_username=identity.username,
+            bot_token_encrypted=encrypted_override,
+            tenant_id=scope_tenant_id,
+        )
+        if status == BotVerificationStatus.TELEGRAM_BOT_CONFLICT:
+            raise HTTPException(409, detail="telegram_bot_already_connected")
+        if status == BotVerificationStatus.NOT_FOUND or updated is None:
+            raise HTTPException(404, detail="bot_not_found")
+        return _bot_view(updated, cipher)
+
+    @app.delete(f"{PREFIX}/bots/{{bot_id}}", status_code=204)
+    async def delete_bot(
+        bot_id: BotId,
+        session: Session,
+        platform: Platform,
+    ) -> Response:
+        result = await platform.delete_bot(bot_id, tenant_id=_tenant_scope(session))
+        if result == BotDeleteStatus.NOT_FOUND:
+            raise HTTPException(404, detail="bot_not_found")
+        if result == BotDeleteStatus.PROTECTED:
+            raise HTTPException(409, detail="protected_bot")
+        return Response(status_code=204)
+
+    # Super Admin Platform Endpoints
+    @app.get(f"{PREFIX}/platform/tenants")
+    async def list_tenants(_admin: SuperAdmin, platform: Platform) -> list[TenantView]:
+        rows = await platform.list_tenants_with_details()
+        return [_tenant_view(row) for row in rows]
+
+    @app.post(f"{PREFIX}/platform/tenants", status_code=201)
+    async def create_tenant(
+        form: TenantCreateForm, _admin: SuperAdmin, platform: Platform
+    ) -> TenantView:
+        pw_hash = hash_password(form.owner_password.get_secret_value())
+        status, created = await platform.create_tenant_with_owner(
+            name=form.name,
+            slug=form.slug,
+            max_bots=form.max_bots,
+            owner_email=form.owner_email,
+            owner_password_hash=pw_hash,
+            owner_display_name=form.owner_display_name,
+            owner_telegram_user_id=form.owner_telegram_user_id,
+        )
+        if status == TenantCreateStatus.SLUG_EXISTS:
+            raise HTTPException(409, detail="slug_exists")
+        if status == TenantCreateStatus.EMAIL_EXISTS or created is None:
+            raise HTTPException(409, detail="email_exists")
+        return _tenant_view(created)
+
+    @app.put(f"{PREFIX}/platform/tenants/{{tenant_id}}")
+    async def update_tenant(
+        tenant_id: TenantId,
+        form: TenantUpdateForm,
+        _admin: SuperAdmin,
+        platform: Platform,
+        sessions_repo: SessionsRepo,
+    ) -> TenantView:
+        updated = await platform.update_tenant(
+            tenant_id, name=form.name, max_bots=form.max_bots, status=form.status
+        )
+        if updated is None:
+            raise HTTPException(404, detail="tenant_not_found")
+        if form.status == "suspended":
+            await sessions_repo.revoke_for_tenant(tenant_id)
+        return _tenant_view(updated)
+
+    @app.post(f"{PREFIX}/platform/tenants/{{tenant_id}}/users", status_code=201)
+    async def create_tenant_user(
+        tenant_id: TenantId,
+        form: TenantUserCreateForm,
+        _admin: SuperAdmin,
+        platform: Platform,
+    ) -> PlatformUserView:
+        pw_hash = hash_password(form.password.get_secret_value())
+        status, user = await platform.create_tenant_user(
+            tenant_id,
+            email=form.email,
+            password_hash=pw_hash,
+            display_name=form.display_name,
+            telegram_user_id=form.telegram_user_id,
+        )
+        if status == UserCreateStatus.TENANT_NOT_FOUND:
+            raise HTTPException(404, detail="tenant_not_found")
+        if status == UserCreateStatus.EMAIL_EXISTS or user is None:
+            raise HTTPException(409, detail="email_exists")
+        return _user_view(user)
+
+    @app.put(f"{PREFIX}/platform/users/{{user_id}}")
+    async def update_platform_user(
+        user_id: UserId,
+        form: TenantUserUpdateForm,
+        _admin: SuperAdmin,
+        platform: Platform,
+        sessions_repo: SessionsRepo,
+    ) -> PlatformUserView:
+        existing = await platform.get_user_by_id(user_id)
+        if existing is None or existing.role == "super_admin":
+            raise HTTPException(404, detail="user_not_found")
+        new_hash = (
+            hash_password(form.new_password.get_secret_value())
+            if form.new_password is not None
+            else None
+        )
+        updated = await platform.update_user(
+            user_id,
+            display_name=form.display_name,
+            is_active=form.is_active,
+            password_hash=new_hash,
+            telegram_user_id=form.telegram_user_id,
+            update_telegram_user_id=form.update_telegram_user_id,
+        )
+        if updated is None:
+            raise HTTPException(404, detail="user_not_found")
+        if form.is_active is False or new_hash is not None:
+            await sessions_repo.revoke_for_user(user_id)
+        return _user_view(updated)
+
+    # Bot-Scoped Catalog Endpoints
+    @app.get(f"{PREFIX}/categories")
+    async def category_list(
+        active_bot: ActiveBot,
+        catalog: Catalog,
+        offset: Annotated[int, Query(ge=0, le=2**31 - 1)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+        status: Literal["all", "published", "hidden"] = "all",
+        q: Annotated[str, Query(max_length=120)] = "",
+    ) -> CategoryPage:
+        scoped_catalog = catalog.for_bot(active_bot.id)
+        is_visible = {"published": True, "hidden": False}.get(status)
+        items, total, counts = await scoped_catalog.get_admin_category_page(
+            offset=offset, limit=limit, is_visible=is_visible, query=q
+        )
+        return CategoryPage(
+            items=[_category_view(category, count) for category, count in items],
+            total=total,
+            has_more=offset + len(items) < total,
+            counts=StatusCounts(**counts),
+        )
+
+    @app.get(f"{PREFIX}/categories/options")
+    async def category_options(active_bot: ActiveBot, catalog: Catalog) -> list[CategoryOption]:
+        categories = await catalog.for_bot(active_bot.id).list_admin_category_options()
+        return [CategoryOption.model_validate(item) for item in categories]
+
+    @app.post(f"{PREFIX}/categories", status_code=201)
+    async def create_category(
+        form: CategoryForm, session: Session, active_bot: ActiveBot, catalog: Catalog
+    ) -> CategoryView:
+        change = CategoryChange(CategoryOperation.CREATE, **form.model_dump())
+        return await save_category(catalog.for_bot(active_bot.id), session, change)
+
+    @app.put(f"{PREFIX}/categories/order", status_code=204)
+    async def reorder_categories(
+        form: CategoryIdsForm, session: Session, active_bot: ActiveBot, catalog: Catalog
+    ) -> Response:
+        updated = await catalog.for_bot(active_bot.id).reorder_categories(
+            form.category_ids,
+            actor_telegram_id=session.telegram_user_id,
+            actor_user_id=session.user_id,
+        )
+        if not updated:
+            raise HTTPException(404, detail="category_not_found")
+        return Response(status_code=204)
+
+    @app.put(f"{PREFIX}/categories/visibility", status_code=204)
+    async def set_bulk_visibility(
+        form: CategoryBulkVisibility, session: Session, active_bot: ActiveBot, catalog: Catalog
+    ) -> Response:
+        updated = await catalog.for_bot(active_bot.id).set_categories_visibility(
+            form.category_ids,
+            is_visible=form.is_visible,
+            actor_telegram_id=session.telegram_user_id,
+            actor_user_id=session.user_id,
+        )
+        if not updated:
+            raise HTTPException(404, detail="category_not_found")
+        return Response(status_code=204)
+
+    @app.post(f"{PREFIX}/categories/bulk-delete", status_code=204)
+    async def bulk_delete_categories(
+        form: CategoryIdsForm, session: Session, active_bot: ActiveBot, catalog: Catalog
+    ) -> Response:
+        result = await catalog.for_bot(active_bot.id).delete_categories(
+            form.category_ids,
+            actor_telegram_id=session.telegram_user_id,
+            actor_user_id=session.user_id,
+        )
+        if result == CategoryDeleteResult.NOT_FOUND:
+            raise HTTPException(404, detail="category_not_found")
+        if result == CategoryDeleteResult.HAS_PRODUCTS:
+            raise HTTPException(409, detail="category_has_products")
+        return Response(status_code=204)
+
+    @app.put(f"{PREFIX}/categories/{{category_id}}")
+    async def edit_category(
+        category_id: CategoryId,
+        form: CategoryForm,
+        session: Session,
+        active_bot: ActiveBot,
+        catalog: Catalog,
+    ) -> CategoryView:
+        change = CategoryChange(CategoryOperation.EDIT, category_id, **form.model_dump())
+        return await save_category(catalog.for_bot(active_bot.id), session, change)
+
+    @app.put(f"{PREFIX}/categories/{{category_id}}/order")
+    async def set_category_order(
+        category_id: CategoryId,
+        form: CategoryOrder,
+        session: Session,
+        active_bot: ActiveBot,
+        catalog: Catalog,
+    ) -> CategoryView:
+        change = CategoryChange(CategoryOperation.REORDER, category_id, sort_order=form.sort_order)
+        return await save_category(catalog.for_bot(active_bot.id), session, change)
+
+    @app.put(f"{PREFIX}/categories/{{category_id}}/visibility")
+    async def set_visibility(
+        category_id: CategoryId,
+        form: VisibilityForm,
+        session: Session,
+        active_bot: ActiveBot,
+        catalog: Catalog,
+    ) -> CategoryView:
+        operation = CategoryOperation.PUBLISH if form.is_visible else CategoryOperation.HIDE
+        return await save_category(
+            catalog.for_bot(active_bot.id), session, CategoryChange(operation, category_id)
+        )
+
+    @app.delete(f"{PREFIX}/categories/{{category_id}}", status_code=204)
+    async def delete_category(
+        category_id: CategoryId, session: Session, active_bot: ActiveBot, catalog: Catalog
+    ) -> Response:
+        result = await catalog.for_bot(active_bot.id).delete_category(
+            category_id,
+            actor_telegram_id=session.telegram_user_id,
+            actor_user_id=session.user_id,
+        )
+        if result == CategoryDeleteResult.NOT_FOUND:
+            raise HTTPException(404, detail="category_not_found")
+        if result == CategoryDeleteResult.HAS_PRODUCTS:
+            raise HTTPException(409, detail="category_has_products")
+        return Response(status_code=204)
+
+    @app.get(f"{PREFIX}/products")
+    async def product_list(
+        active_bot: ActiveBot,
+        catalog: Catalog,
+        offset: Annotated[int, Query(ge=0, le=2**31 - 1)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+        status: Literal["all", "published", "hidden"] = "all",
+        category_id: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
+        q: Annotated[str, Query(max_length=120)] = "",
+    ) -> ProductPage:
+        is_visible = {"published": True, "hidden": False}.get(status)
+        items, total, counts = await catalog.for_bot(active_bot.id).get_admin_product_page(
+            offset=offset, limit=limit, is_visible=is_visible, category_id=category_id, query=q
+        )
+        return ProductPage(
+            items=[_product_view(item) for item in items],
+            total=total,
+            has_more=offset + len(items) < total,
+            counts=StatusCounts(**counts),
+        )
+
+    @app.post(f"{PREFIX}/products", status_code=201)
+    async def create_product(
+        form: ProductForm, session: Session, active_bot: ActiveBot, catalog: Catalog
+    ) -> ProductView:
+        change = ProductChange(ProductOperation.CREATE, **form.model_dump())
+        return await save_product(catalog.for_bot(active_bot.id), session, change)
+
+    @app.put(f"{PREFIX}/products/order", status_code=204)
+    async def reorder_products(
+        form: ProductIdsForm, session: Session, active_bot: ActiveBot, catalog: Catalog
+    ) -> Response:
+        updated = await catalog.for_bot(active_bot.id).reorder_products(
+            form.product_ids,
+            actor_telegram_id=session.telegram_user_id,
+            actor_user_id=session.user_id,
+        )
+        if not updated:
+            raise HTTPException(404, detail="product_not_found")
+        return Response(status_code=204)
+
+    @app.put(f"{PREFIX}/products/visibility", status_code=204)
+    async def set_bulk_product_visibility(
+        form: ProductBulkVisibility, session: Session, active_bot: ActiveBot, catalog: Catalog
+    ) -> Response:
+        updated = await catalog.for_bot(active_bot.id).set_products_visibility(
+            form.product_ids,
+            is_visible=form.is_visible,
+            actor_telegram_id=session.telegram_user_id,
+            actor_user_id=session.user_id,
+        )
+        if not updated:
+            raise HTTPException(404, detail="product_not_found")
+        return Response(status_code=204)
+
+    @app.post(f"{PREFIX}/products/bulk-delete", status_code=204)
+    async def bulk_delete_products(
+        form: ProductIdsForm, session: Session, active_bot: ActiveBot, catalog: Catalog
+    ) -> Response:
+        deleted = await catalog.for_bot(active_bot.id).delete_products(
+            form.product_ids,
+            actor_telegram_id=session.telegram_user_id,
+            actor_user_id=session.user_id,
+        )
+        if not deleted:
+            raise HTTPException(404, detail="product_not_found")
+        return Response(status_code=204)
+
+    @app.put(f"{PREFIX}/products/{{product_id}}")
+    async def edit_product(
+        product_id: ProductId,
+        form: ProductForm,
+        session: Session,
+        active_bot: ActiveBot,
+        catalog: Catalog,
+    ) -> ProductView:
+        change = ProductChange(ProductOperation.EDIT, product_id, **form.model_dump())
+        return await save_product(catalog.for_bot(active_bot.id), session, change)
+
+    @app.put(f"{PREFIX}/products/{{product_id}}/order")
+    async def set_product_order(
+        product_id: ProductId,
+        form: CategoryOrder,
+        session: Session,
+        active_bot: ActiveBot,
+        catalog: Catalog,
+    ) -> ProductView:
+        change = ProductChange(ProductOperation.REORDER, product_id, sort_order=form.sort_order)
+        return await save_product(catalog.for_bot(active_bot.id), session, change)
+
+    @app.put(f"{PREFIX}/products/{{product_id}}/visibility")
+    async def set_product_visibility(
+        product_id: ProductId,
+        form: VisibilityForm,
+        session: Session,
+        active_bot: ActiveBot,
+        catalog: Catalog,
+    ) -> ProductView:
+        operation = ProductOperation.PUBLISH if form.is_visible else ProductOperation.HIDE
+        return await save_product(
+            catalog.for_bot(active_bot.id), session, ProductChange(operation, product_id)
+        )
+
+    @app.delete(f"{PREFIX}/products/{{product_id}}", status_code=204)
+    async def delete_product(
+        product_id: ProductId, session: Session, active_bot: ActiveBot, catalog: Catalog
+    ) -> Response:
+        deleted = await catalog.for_bot(active_bot.id).delete_product(
+            product_id,
+            actor_telegram_id=session.telegram_user_id,
+            actor_user_id=session.user_id,
+        )
+        if not deleted:
+            raise HTTPException(404, detail="product_not_found")
+        return Response(status_code=204)
+
+    return app
+
+
+def create_default_app() -> FastAPI:
+    return create_app(load_admin_settings(), load_database_url())

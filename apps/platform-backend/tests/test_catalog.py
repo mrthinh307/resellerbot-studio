@@ -1,0 +1,210 @@
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, patch
+
+from aiogram import Bot
+from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
+from aiogram.types import InlineKeyboardButton
+from db_helpers import prepare_test_database
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from telebot_studio.bot.dispatcher import create_dispatcher
+from telebot_studio.bot.keyboards import CatalogAction, CatalogButton
+from telebot_studio.db.catalog import CatalogRepository
+from telebot_studio.db.engine import database_engine
+from telebot_studio.db.migrations import upgrade_database
+from telebot_studio.db.models import CatalogCategory, CatalogProduct
+from telebot_studio.user_language import LanguagePreferences
+
+
+class CatalogFlowTests(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        url = await prepare_test_database(self, "catalog.db")
+        engine = await self.enterAsyncContext(database_engine(url))
+        await upgrade_database(engine)
+        self.sessions = async_sessionmaker(engine)
+        self.users = AsyncMock(spec=LanguagePreferences)
+        self.users.get_language.return_value = "vi"
+        self.dispatcher = create_dispatcher(self.users, CatalogRepository(self.sessions))
+
+        async with self.sessions.begin() as session:
+            session.add_all(
+                [
+                    CatalogCategory(
+                        bot_id=1, id=1, name_vi="Giấy phép", name_en="Licenses", is_visible=True
+                    ),
+                    CatalogCategory(
+                        bot_id=1, id=2, name_vi="Tài nguyên", name_en="Resources", is_visible=True
+                    ),
+                    CatalogCategory(bot_id=1, id=3, name_vi="Danh mục ẩn", name_en="Hidden"),
+                ]
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    CatalogProduct(
+                        bot_id=1,
+                        id=1,
+                        category_id=1,
+                        name_vi="Mã dùng thử",
+                        name_en="Trial license",
+                        description_vi="Kích hoạt bằng mã.",
+                        description_en="Activate with a code.",
+                        price_vnd=125000,
+                        is_visible=True,
+                    ),
+                    CatalogProduct(
+                        bot_id=1,
+                        id=2,
+                        category_id=1,
+                        name_vi="Sản phẩm ẩn",
+                        name_en="Hidden product",
+                        price_vnd=50000,
+                    ),
+                    CatalogProduct(
+                        bot_id=1,
+                        id=3,
+                        category_id=3,
+                        name_vi="Thuộc danh mục ẩn",
+                        name_en="In hidden category",
+                        price_vnd=55000,
+                        is_visible=True,
+                    ),
+                ]
+            )
+            if session.get_bind().dialect.name == "postgresql":
+                await session.flush()
+                await session.execute(
+                    text(
+                        "SELECT setval(pg_get_serial_sequence('catalog_categories', 'id'), "
+                        "COALESCE((SELECT MAX(id) FROM catalog_categories), 1))"
+                    )
+                )
+                await session.execute(
+                    text(
+                        "SELECT setval(pg_get_serial_sequence('catalog_products', 'id'), "
+                        "COALESCE((SELECT MAX(id) FROM catalog_products), 1))"
+                    )
+                )
+
+    async def test_browses_from_category_to_detail_and_back(self) -> None:
+        categories = await self.new_message("menu:shop")
+        category_button = self.button(categories, "Giấy phép")
+        self.assertNotIn("Danh mục ẩn", self.labels(categories))
+        self.assertEqual(
+            self.labels(categories), ["Giấy phép", "Tài nguyên", "🔄 Cập nhật sản phẩm"]
+        )
+        refreshed = await self.screen(self.button(categories, "🔄 Cập nhật sản phẩm").callback_data)
+        self.assertEqual(refreshed.reply_markup, categories.reply_markup)
+
+        products = await self.screen(category_button.callback_data)
+        product_button = self.button(products, "Mã dùng thử · 125.000 VND")
+        self.assertNotIn("Sản phẩm ẩn · 50.000 VND", self.labels(products))
+
+        self.assertEqual(self.labels(products)[-2:], ["⬅️ Danh mục", "🔄 Cập nhật sản phẩm"])
+
+        detail = await self.new_message(product_button.callback_data)
+        self.assertIn("Giá niêm yết: 125.000 VND", detail.text)
+        self.assertIn("Kích hoạt bằng mã.", detail.text)
+        self.assertIsNone(detail.reply_markup)
+        back = await self.screen(self.button(products, "⬅️ Danh mục").callback_data)
+        self.assertEqual(back.reply_markup, categories.reply_markup)
+
+    async def test_refresh_rereads_english_catalog_and_empty_category(self) -> None:
+        self.users.get_language.return_value = "en"
+        categories = await self.new_message("menu:shop")
+        empty = await self.screen(self.button(categories, "Resources").callback_data)
+        self.assertIn("No products are available in this category yet.", empty.text)
+
+        async with self.sessions.begin() as session:
+            session.add(
+                CatalogProduct(
+                    bot_id=1,
+                    category_id=2,
+                    name_vi="Tài liệu mẫu",
+                    name_en="Sample guide",
+                    price_vnd=80000,
+                    is_visible=True,
+                )
+            )
+        refreshed = await self.screen(self.button(empty, "🔄 Refresh products").callback_data)
+        self.assertIn("Sample guide · 80,000 VND", self.labels(refreshed))
+
+    async def test_next_page_and_back_keep_catalog_position(self) -> None:
+        async with self.sessions.begin() as session:
+            for identifier in range(4, 12):
+                session.add(
+                    CatalogCategory(
+                        bot_id=1,
+                        id=identifier,
+                        name_vi=f"Nhóm {identifier}",
+                        name_en=f"Group {identifier}",
+                        is_visible=True,
+                    )
+                )
+        first = await self.new_message("menu:shop")
+        second = await self.screen(self.button(first, "Trang sau ▶").callback_data)
+        self.assertNotIn("Giấy phép", self.labels(second))
+        group = await self.screen(self.button(second, "Nhóm 11").callback_data)
+        back = await self.screen(self.button(group, "⬅️ Danh mục").callback_data)
+        self.assertEqual(back.reply_markup, second.reply_markup)
+
+    async def test_stale_and_malformed_buttons_are_acknowledged_without_showing_hidden_data(
+        self,
+    ) -> None:
+        for data in (
+            CatalogButton(action=CatalogAction.PRODUCT, item_id=2).pack(),
+            CatalogButton(action=CatalogAction.PRODUCT, item_id=3).pack(),
+            CatalogButton(action=CatalogAction.PRODUCTS, item_id=3).pack(),
+            "catalog:l:1:-1:0",
+        ):
+            with self.subTest(data=data):
+                [answer] = await self.dispatch(data)
+                self.assertIsInstance(answer, AnswerCallbackQuery)
+                self.assertTrue(answer.show_alert)
+
+    async def screen(self, data: str) -> EditMessageText:
+        answer, edit = await self.dispatch(data)
+        self.assertIsInstance(answer, AnswerCallbackQuery)
+        self.assertIsInstance(edit, EditMessageText)
+        self.assertEqual(edit.message_id, 1)
+        return edit
+
+    async def new_message(self, data: str) -> SendMessage:
+        answer, message = await self.dispatch(data)
+        self.assertIsInstance(answer, AnswerCallbackQuery)
+        self.assertIsInstance(message, SendMessage)
+        self.assertEqual(message.chat_id, 42)
+        return message
+
+    def labels(self, screen: EditMessageText | SendMessage) -> list[str]:
+        return [button.text for row in screen.reply_markup.inline_keyboard for button in row]
+
+    def button(self, screen: EditMessageText | SendMessage, name: str) -> InlineKeyboardButton:
+        return next(
+            button
+            for row in screen.reply_markup.inline_keyboard
+            for button in row
+            if button.text == name
+        )
+
+    async def dispatch(self, data: str) -> list[object]:
+        update = {
+            "update_id": 1,
+            "callback_query": {
+                "id": "catalog-callback",
+                "from": {"id": 42, "is_bot": False, "first_name": "Customer"},
+                "chat_instance": "test-chat",
+                "data": data,
+                "message": {
+                    "message_id": 1,
+                    "date": 1760000000,
+                    "chat": {"id": 42, "type": "private"},
+                    "text": "Catalog",
+                },
+            },
+        }
+        async with Bot("123:test") as bot:
+            with patch.object(Bot, "__call__", new_callable=AsyncMock) as telegram:
+                await self.dispatcher.feed_raw_update(bot, update)
+                return [call.args[0] for call in telegram.await_args_list]
