@@ -1,10 +1,15 @@
+import asyncio
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
+from unittest.mock import patch
 
 from alembic import command
 from alembic.config import Config
 from db_helpers import prepare_test_database
 from sqlalchemy import text
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import URL, Connection
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from telebot_studio import config
@@ -19,6 +24,49 @@ class Migration0005Tests(IsolatedAsyncioTestCase):
         alembic = Config(config.BACKEND_ROOT / "alembic.ini")
         alembic.attributes["connection"] = connection
         command.upgrade(alembic, "0004_admin_web_sessions")
+
+    @staticmethod
+    def _upgrade_with_cli(revision: str) -> None:
+        command.upgrade(Config(config.BACKEND_ROOT / "alembic.ini"), revision)
+
+    async def test_alembic_cli_migrates_populated_sqlite_catalog(self) -> None:
+        temp_dir = self.enterContext(TemporaryDirectory())
+        database_path = Path(temp_dir) / "alembic_cli.db"
+        url = URL.create("sqlite+aiosqlite", database=database_path.as_posix())
+        raw_url = url.render_as_string(hide_password=False)
+
+        with patch.dict(os.environ, {"DATABASE_URL": raw_url}, clear=False):
+            await asyncio.to_thread(self._upgrade_with_cli, "0004_admin_web_sessions")
+            async with database_engine(url) as engine:
+                async with engine.begin() as connection:
+                    await connection.execute(
+                        text(
+                            "INSERT INTO catalog_categories (name_vi, name_en, is_visible) "
+                            "VALUES ('Công cụ', 'Tools', TRUE)"
+                        )
+                    )
+                    category_id = await connection.scalar(
+                        text("SELECT id FROM catalog_categories LIMIT 1")
+                    )
+                    await connection.execute(
+                        text(
+                            "INSERT INTO catalog_products "
+                            "(category_id, name_vi, name_en, price_vnd, is_visible) "
+                            "VALUES (:category_id, 'Gói', 'Plan', 10000, TRUE)"
+                        ),
+                        {"category_id": category_id},
+                    )
+
+            await asyncio.to_thread(self._upgrade_with_cli, "head")
+
+            async with database_engine(url) as engine:
+                async with engine.connect() as connection:
+                    self.assertEqual(
+                        await connection.scalar(text("SELECT bot_id FROM catalog_products")), 1
+                    )
+                    self.assertEqual(
+                        (await connection.execute(text("PRAGMA foreign_key_check"))).all(), []
+                    )
 
     async def test_migrates_legacy_supermax_data_to_tenant_1_and_bot_1(self) -> None:
         url = await prepare_test_database(self, "migration_0005.db")

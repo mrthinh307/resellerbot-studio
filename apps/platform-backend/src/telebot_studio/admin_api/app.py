@@ -665,7 +665,10 @@ def create_app(
     @app.post(f"{PREFIX}/session", status_code=204)
     async def sign_in(form: LoginForm, request: Request, auth: Auth) -> Response:
         token = await auth.login(
-            form.email, form.password.get_secret_value(), request.cookies.get(COOKIE_NAME)
+            form.email,
+            form.password.get_secret_value(),
+            request.cookies.get(COOKIE_NAME),
+            request.client.host if request.client is not None else None,
         )
         response = Response(status_code=204)
         response.set_cookie(
@@ -826,6 +829,7 @@ def create_app(
         bot = await platform.get_bot(bot_id, tenant_id=scope_tenant_id)
         if bot is None:
             raise HTTPException(404, detail="bot_not_found")
+        expected_bot_token_encrypted = bot.bot_token_encrypted
 
         override_token = (
             form.bot_token.get_secret_value().strip() if form and form.bot_token else ""
@@ -847,11 +851,14 @@ def create_app(
             bot_id,
             telegram_bot_id=identity.telegram_bot_id,
             telegram_username=identity.username,
+            expected_bot_token_encrypted=expected_bot_token_encrypted,
             bot_token_encrypted=encrypted_override,
             tenant_id=scope_tenant_id,
         )
         if status == BotVerificationStatus.TELEGRAM_BOT_CONFLICT:
             raise HTTPException(409, detail="telegram_bot_already_connected")
+        if status == BotVerificationStatus.TOKEN_CHANGED:
+            raise HTTPException(409, detail="bot_token_changed")
         if status == BotVerificationStatus.NOT_FOUND or updated is None:
             raise HTTPException(404, detail="bot_not_found")
         return _bot_view(updated, cipher)

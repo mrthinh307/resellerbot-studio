@@ -4,7 +4,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy.engine import Connection
 
-from telebot_studio.config import load_database_url
+from telebot_studio.config import load_database_url, normalize_database_url_obj
 from telebot_studio.db.engine import database_engine
 from telebot_studio.db.models import Base
 
@@ -17,8 +17,9 @@ target_metadata = Base.metadata
 
 
 def run_migrations_offline() -> None:
+    url, _ = normalize_database_url_obj(load_database_url())
     context.configure(
-        url=load_database_url(),
+        url=url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -36,7 +37,7 @@ def run_sync_migrations(connection: Connection) -> None:
 
 
 async def run_async_migrations() -> None:
-    async with database_engine(load_database_url()) as engine:
+    async with database_engine(load_database_url(), sqlite_foreign_keys=False) as engine:
         async with engine.connect() as connection:
             await connection.run_sync(run_sync_migrations)
 

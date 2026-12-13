@@ -1,3 +1,4 @@
+import asyncio
 from http.cookiejar import CookieJar
 from typing import Any
 from unittest import TestCase
@@ -5,10 +6,13 @@ from unittest import TestCase
 from db_helpers import prepare_sync_test_database
 from fastapi.testclient import TestClient
 from pwdlib import PasswordHash
+from sqlalchemy import text
 
 from telebot_studio.admin_api.app import TelegramBotIdentity, create_app
 from telebot_studio.admin_api.settings import AdminSettings
+from telebot_studio.db.engine import database_engine
 from telebot_studio.security import generate_encryption_key
+from telebot_studio.security.secrets import SecretCipher
 
 ORIGIN = "http://127.0.0.1:3000"
 HEADERS = {"Origin": ORIGIN}
@@ -54,6 +58,8 @@ class MultiTenantApiTests(TestCase):
 
     def setUp(self) -> None:
         self.database_url = prepare_sync_test_database(self, "multi_tenant.db")
+        self.encryption_key = generate_encryption_key()
+        self.verifier_hook = None
         self.verified_tokens: dict[str, TelegramBotIdentity] = {
             "111111:AAH_valid_token_one_12345": TelegramBotIdentity(
                 telegram_bot_id=111111, username="merchant_one_bot"
@@ -64,6 +70,8 @@ class MultiTenantApiTests(TestCase):
         }
 
         async def fake_verifier(token: str) -> TelegramBotIdentity:
+            if self.verifier_hook is not None:
+                return await self.verifier_hook(token)
             identity = self.verified_tokens.get(token)
             if identity is None:
                 from fastapi import HTTPException
@@ -76,7 +84,7 @@ class MultiTenantApiTests(TestCase):
             email=ADMIN_EMAIL,
             password_hash=self.admin_hash,
             allowed_origins=(ORIGIN,),
-            encryption_key=generate_encryption_key(),
+            encryption_key=self.encryption_key,
         )
         self.app = create_app(settings, self.database_url, token_verifier=fake_verifier)
         self._client = self.enterContext(TestClient(self.app, base_url=ORIGIN))
@@ -93,6 +101,50 @@ class MultiTenantApiTests(TestCase):
         session = client.get("/api/admin/session")
         self.assertEqual(session.status_code, 200)
         return session.json()
+
+    def test_token_verification_does_not_overwrite_a_concurrent_token_change(self) -> None:
+        self.sign_in(self.admin_client, ADMIN_EMAIL, ADMIN_PASSWORD)
+        submitted_token = "111111:AAH_valid_token_one_12345"
+        concurrent_token = "222222:AAH_valid_token_two_12345"
+        cipher = SecretCipher(self.encryption_key)
+
+        async def rotate_token_during_verification(token: str) -> TelegramBotIdentity:
+            self.assertEqual(token, submitted_token)
+            async with database_engine(self.database_url) as engine:
+                async with engine.begin() as connection:
+                    await connection.execute(
+                        text("UPDATE bots SET bot_token_encrypted = :token WHERE id = 1"),
+                        {"token": cipher.encrypt(concurrent_token)},
+                    )
+            return self.verified_tokens[submitted_token]
+
+        self.verifier_hook = rotate_token_during_verification
+        response = self.admin_client.post(
+            "/api/admin/bots/1/verify-token",
+            headers=HEADERS,
+            json={"bot_token": submitted_token},
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json(), {"detail": "bot_token_changed"})
+
+        async def read_bot() -> tuple[str | None, int | None, str | None]:
+            async with database_engine(self.database_url) as engine:
+                async with engine.connect() as connection:
+                    row = (
+                        await connection.execute(
+                            text(
+                                "SELECT bot_token_encrypted, telegram_bot_id, telegram_username "
+                                "FROM bots WHERE id = 1"
+                            )
+                        )
+                    ).one()
+                    return row.bot_token_encrypted, row.telegram_bot_id, row.telegram_username
+
+        encrypted, telegram_bot_id, username = asyncio.run(read_bot())
+        self.assertEqual(cipher.decrypt(encrypted), concurrent_token)
+        self.assertIsNone(telegram_bot_id)
+        self.assertIsNone(username)
 
     def test_multi_tenant_lifecycle_rbac_isolation_and_verification(self) -> None:
         # 1. Super Admin creates Tenant B (max_bots=1) + Owner B

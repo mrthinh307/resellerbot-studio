@@ -21,6 +21,7 @@ from telebot_studio.catalog_admin import (
 from telebot_studio.db.catalog import CatalogRepository
 from telebot_studio.db.engine import database_engine
 from telebot_studio.db.migrations import upgrade_database
+from telebot_studio.db.platform import BotCreateStatus, PlatformRepository, TenantCreateStatus
 
 ORIGIN = "http://127.0.0.1:3000"
 HEADERS = {"Origin": ORIGIN}
@@ -43,6 +44,43 @@ class SharedDatabaseStartupTests(IsolatedAsyncioTestCase):
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
                     "0005_multi_tenant_foundation",
                 )
+
+
+class BotQuotaConcurrencyTests(IsolatedAsyncioTestCase):
+    async def test_concurrent_creates_cannot_exceed_tenant_bot_quota(self) -> None:
+        url = await prepare_test_database(self, "bot_quota.db")
+        async with database_engine(url) as engine:
+            if engine.dialect.name != "postgresql":
+                self.skipTest("Tenant row locks require PostgreSQL.")
+            await upgrade_database(engine)
+            platform = PlatformRepository(async_sessionmaker(engine))
+            status, tenant = await platform.create_tenant_with_owner(
+                name="Quota Tenant",
+                slug="quota-tenant",
+                max_bots=1,
+                owner_email="quota-owner@example.test",
+                owner_password_hash="test-hash",
+                owner_display_name="Quota Owner",
+            )
+            self.assertEqual(status, TenantCreateStatus.CREATED)
+            assert tenant is not None
+
+            async def create_bot(slug: str):
+                return await platform.create_bot(
+                    tenant.tenant.id,
+                    name=slug,
+                    slug=slug,
+                    bot_token_encrypted=None,
+                    owner_telegram_id=None,
+                    status="draft",
+                    webhook_secret=f"secret-{slug}",
+                )
+
+            results = await asyncio.gather(create_bot("first-bot"), create_bot("second-bot"))
+            self.assertCountEqual(
+                [result[0] for result in results],
+                [BotCreateStatus.CREATED, BotCreateStatus.QUOTA_EXCEEDED],
+            )
 
 
 class AdminApiTests(TestCase):
@@ -125,6 +163,12 @@ class AdminApiTests(TestCase):
         self.assertEqual(response.status_code, 429)
         self.assertIn("retry-after", response.headers)
         self.assertNotIn(COOKIE_NAME, self.client.cookies)
+        other_account = self.client.post(
+            SESSION,
+            json={"email": "another@example.test", "password": "wrong"},
+            headers=HEADERS,
+        )
+        self.assertEqual(other_account.status_code, 401)
 
     def test_catalog_edits_reach_the_customer_database_and_are_audited(self) -> None:
         self.login()

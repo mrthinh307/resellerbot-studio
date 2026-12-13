@@ -38,6 +38,7 @@ class BotCreateStatus(StrEnum):
 class BotVerificationStatus(StrEnum):
     VERIFIED = "verified"
     NOT_FOUND = "not_found"
+    TOKEN_CHANGED = "token_changed"
     TELEGRAM_BOT_CONFLICT = "telegram_bot_conflict"
 
 
@@ -410,7 +411,9 @@ class PlatformRepository:
         clean_name = name.strip()
         try:
             async with self._sessions.begin() as session:
-                tenant = await session.get(Tenant, tenant_id)
+                tenant = await session.scalar(
+                    select(Tenant).where(Tenant.id == tenant_id).with_for_update()
+                )
                 if tenant is None:
                     return BotCreateStatus.TENANT_NOT_FOUND, None
                 if tenant.status != "active":
@@ -491,17 +494,20 @@ class PlatformRepository:
         *,
         telegram_bot_id: int,
         telegram_username: str | None,
+        expected_bot_token_encrypted: str | None,
         bot_token_encrypted: str | None = None,
         tenant_id: int | None = None,
     ) -> tuple[BotVerificationStatus, BotWithCounts | None]:
         try:
             async with self._sessions.begin() as session:
-                statement = select(BotInstance).where(BotInstance.id == bot_id)
+                statement = select(BotInstance).where(BotInstance.id == bot_id).with_for_update()
                 if tenant_id is not None:
                     statement = statement.where(BotInstance.tenant_id == tenant_id)
                 bot = await session.scalar(statement)
                 if bot is None:
                     return BotVerificationStatus.NOT_FOUND, None
+                if bot.bot_token_encrypted != expected_bot_token_encrypted:
+                    return BotVerificationStatus.TOKEN_CHANGED, None
 
                 conflict = await session.scalar(
                     select(BotInstance.id).where(

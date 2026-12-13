@@ -42,6 +42,23 @@ class WorkspaceConfigurationTests(TestCase):
         self.assertEqual(local_args["statement_cache_size"], 0)
         self.assertIs(local_args["ssl"], False)
 
+    def test_load_database_url_preserves_postgres_tls_options_until_engine_creation(self) -> None:
+        raw_url = (
+            "postgresql://dbuser:dbpass@db.example.test/telebot"
+            "?sslmode=verify-full&channel_binding=require"
+        )
+        with (
+            patch.dict("os.environ", {"DATABASE_URL": raw_url}, clear=True),
+            patch.object(config, "load_environment"),
+        ):
+            loaded_url = config.load_database_url()
+
+        self.assertEqual(loaded_url.get_backend_name(), "postgresql")
+        self.assertEqual(loaded_url.query["sslmode"], "verify-full")
+        normalized_url, connect_args = config.normalize_database_url_obj(loaded_url)
+        self.assertEqual(normalized_url.drivername, "postgresql+asyncpg")
+        self.assertIsInstance(connect_args["ssl"], ssl.SSLContext)
+
     def test_resolves_relative_sqlite_paths_when_explicitly_set(self) -> None:
         with (
             patch.dict(
