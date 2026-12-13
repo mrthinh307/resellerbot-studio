@@ -1,4 +1,4 @@
-from asyncio import to_thread
+from asyncio import Semaphore, to_thread
 from collections import OrderedDict, deque
 from hmac import digest
 from secrets import token_urlsafe
@@ -15,6 +15,7 @@ COOKIE_NAME = "telebot_admin"
 SESSION_TTL = 8 * 60 * 60
 _PASSWORD_HASH = PasswordHash.recommended()
 _DUMMY_PASSWORD_HASH = _PASSWORD_HASH.hash("telebot-studio-timing-guard")
+_MAX_PASSWORD_VERIFICATIONS = 4
 
 
 def hash_password(password: str) -> str:
@@ -34,6 +35,7 @@ class AdminAuth:
         self._sessions = sessions
         self._hmac_secret = hmac_secret
         self._attempts: OrderedDict[tuple[str, str], deque[float]] = OrderedDict()
+        self._password_verifications = Semaphore(_MAX_PASSWORD_VERIFICATIONS)
 
     def _digest(self, token: str) -> str:
         return digest(
@@ -66,12 +68,18 @@ class AdminAuth:
             raise HTTPException(429, detail="rate_limited", headers={"Retry-After": "60"})
         attempts.append(now)
 
-        record = await self._platform.get_user_by_email(email)
-        target_hash = record[0].password_hash if record is not None else _DUMMY_PASSWORD_HASH
+        if self._password_verifications.locked():
+            raise HTTPException(429, detail="rate_limited", headers={"Retry-After": "1"})
+        await self._password_verifications.acquire()
         try:
-            password_matches = await to_thread(_PASSWORD_HASH.verify, password, target_hash)
-        except (UnknownHashError, ValueError):
-            raise HTTPException(503, detail="login_unavailable") from None
+            record = await self._platform.get_user_by_email(email)
+            target_hash = record[0].password_hash if record is not None else _DUMMY_PASSWORD_HASH
+            try:
+                password_matches = await to_thread(_PASSWORD_HASH.verify, password, target_hash)
+            except (UnknownHashError, ValueError):
+                raise HTTPException(503, detail="login_unavailable") from None
+        finally:
+            self._password_verifications.release()
 
         if record is None or not password_matches:
             raise HTTPException(401, detail="invalid_credentials")

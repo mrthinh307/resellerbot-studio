@@ -8,7 +8,10 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from telebot_studio.admin_api.app import create_app
-from telebot_studio.admin_api.auth import COOKIE_NAME
+from telebot_studio.admin_api.auth import (
+    _MAX_PASSWORD_VERIFICATIONS,
+    COOKIE_NAME,
+)
 from telebot_studio.admin_api.settings import AdminSettings
 from telebot_studio.catalog_admin import (
     ProductChange,
@@ -50,8 +53,6 @@ class BotQuotaConcurrencyTests(IsolatedAsyncioTestCase):
     async def test_concurrent_creates_cannot_exceed_tenant_bot_quota(self) -> None:
         url = await prepare_test_database(self, "bot_quota.db")
         async with database_engine(url) as engine:
-            if engine.dialect.name != "postgresql":
-                self.skipTest("Tenant row locks require PostgreSQL.")
             await upgrade_database(engine)
             platform = PlatformRepository(async_sessionmaker(engine))
             status, tenant = await platform.create_tenant_with_owner(
@@ -91,9 +92,8 @@ class AdminApiTests(TestCase):
     def setUp(self) -> None:
         self.database_url = prepare_sync_test_database(self, "catalog.db")
         settings = AdminSettings(42, LOGIN["email"], self.password_hash, (ORIGIN,))
-        self.client = self.enterContext(
-            TestClient(create_app(settings, self.database_url), base_url=ORIGIN)
-        )
+        self.app = create_app(settings, self.database_url)
+        self.client = self.enterContext(TestClient(self.app, base_url=ORIGIN))
 
     def _db_scalar(self, sql: str, params: dict | None = None):
         async def run():
@@ -169,6 +169,36 @@ class AdminApiTests(TestCase):
             headers=HEADERS,
         )
         self.assertEqual(other_account.status_code, 401)
+
+    def test_rejects_login_when_password_hash_capacity_is_full(self) -> None:
+        slots = self.app.state.admin_auth._password_verifications
+
+        async def fill_slots() -> None:
+            for _ in range(_MAX_PASSWORD_VERIFICATIONS):
+                await slots.acquire()
+
+        asyncio.run(fill_slots())
+        try:
+            response = self.client.post(SESSION, json=LOGIN, headers=HEADERS)
+        finally:
+            for _ in range(_MAX_PASSWORD_VERIFICATIONS):
+                slots.release()
+
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.headers["retry-after"], "1")
+
+    def test_bounds_concurrent_password_hash_checks(self) -> None:
+        slots = self.app.state.admin_auth._password_verifications
+        for _ in range(_MAX_PASSWORD_VERIFICATIONS):
+            asyncio.run(slots.acquire())
+        try:
+            response = self.client.post(SESSION, json=LOGIN, headers=HEADERS)
+        finally:
+            for _ in range(_MAX_PASSWORD_VERIFICATIONS):
+                slots.release()
+
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.headers["retry-after"], "1")
 
     def test_catalog_edits_reach_the_customer_database_and_are_audited(self) -> None:
         self.login()

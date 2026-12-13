@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
-from sqlalchemy import ScalarSelect, func, select
+from sqlalchemy import ScalarSelect, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -411,6 +411,12 @@ class PlatformRepository:
         clean_name = name.strip()
         try:
             async with self._sessions.begin() as session:
+                if session.bind.dialect.name == "sqlite":
+                    await session.execute(
+                        update(Tenant)
+                        .where(Tenant.id == tenant_id)
+                        .values(max_bots=Tenant.max_bots)
+                    )
                 tenant = await session.scalar(
                     select(Tenant).where(Tenant.id == tenant_id).with_for_update()
                 )
@@ -471,21 +477,25 @@ class PlatformRepository:
         bot_token_encrypted: str | None = None,
         update_token: bool = False,
     ) -> BotWithCounts | None:
-        async with self._sessions.begin() as session:
-            statement = select(BotInstance).where(BotInstance.id == bot_id)
-            if tenant_id is not None:
-                statement = statement.where(BotInstance.tenant_id == tenant_id)
-            bot = await session.scalar(statement)
-            if bot is None:
-                return None
+        filters = [BotInstance.id == bot_id]
+        if tenant_id is not None:
+            filters.append(BotInstance.tenant_id == tenant_id)
+        values: dict[str, object] = {
+            "name": name.strip(),
+            "owner_telegram_id": owner_telegram_id,
+            "status": status,
+        }
+        if update_token:
+            values.update(
+                bot_token_encrypted=bot_token_encrypted,
+                telegram_bot_id=None,
+                telegram_username=None,
+            )
 
-            bot.name = name.strip()
-            bot.owner_telegram_id = owner_telegram_id
-            bot.status = status
-            if update_token:
-                bot.bot_token_encrypted = bot_token_encrypted
-                bot.telegram_bot_id = None
-                bot.telegram_username = None
+        async with self._sessions.begin() as session:
+            result = await session.execute(update(BotInstance).where(*filters).values(**values))
+            if result.rowcount == 0:
+                return None
         return await self.get_bot_with_counts(bot_id, tenant_id=tenant_id)
 
     async def save_bot_verification(
@@ -498,17 +508,26 @@ class PlatformRepository:
         bot_token_encrypted: str | None = None,
         tenant_id: int | None = None,
     ) -> tuple[BotVerificationStatus, BotWithCounts | None]:
+        filters = [BotInstance.id == bot_id]
+        if tenant_id is not None:
+            filters.append(BotInstance.tenant_id == tenant_id)
+        token_filter = (
+            BotInstance.bot_token_encrypted.is_(None)
+            if expected_bot_token_encrypted is None
+            else BotInstance.bot_token_encrypted == expected_bot_token_encrypted
+        )
+        values: dict[str, object] = {
+            "telegram_bot_id": telegram_bot_id,
+            "telegram_username": telegram_username,
+        }
+        if bot_token_encrypted is not None:
+            values["bot_token_encrypted"] = bot_token_encrypted
+
         try:
             async with self._sessions.begin() as session:
-                statement = select(BotInstance).where(BotInstance.id == bot_id).with_for_update()
-                if tenant_id is not None:
-                    statement = statement.where(BotInstance.tenant_id == tenant_id)
-                bot = await session.scalar(statement)
-                if bot is None:
+                exists = await session.scalar(select(BotInstance.id).where(*filters))
+                if exists is None:
                     return BotVerificationStatus.NOT_FOUND, None
-                if bot.bot_token_encrypted != expected_bot_token_encrypted:
-                    return BotVerificationStatus.TOKEN_CHANGED, None
-
                 conflict = await session.scalar(
                     select(BotInstance.id).where(
                         BotInstance.telegram_bot_id == telegram_bot_id, BotInstance.id != bot_id
@@ -517,10 +536,13 @@ class PlatformRepository:
                 if conflict is not None:
                     return BotVerificationStatus.TELEGRAM_BOT_CONFLICT, None
 
-                if bot_token_encrypted is not None:
-                    bot.bot_token_encrypted = bot_token_encrypted
-                bot.telegram_bot_id = telegram_bot_id
-                bot.telegram_username = telegram_username
+                result = await session.execute(
+                    update(BotInstance).where(*filters, token_filter).values(**values)
+                )
+                if result.rowcount == 0:
+                    if await session.scalar(select(BotInstance.id).where(*filters)) is None:
+                        return BotVerificationStatus.NOT_FOUND, None
+                    return BotVerificationStatus.TOKEN_CHANGED, None
         except IntegrityError:
             return BotVerificationStatus.TELEGRAM_BOT_CONFLICT, None
 

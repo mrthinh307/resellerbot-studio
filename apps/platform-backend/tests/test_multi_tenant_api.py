@@ -146,6 +146,34 @@ class MultiTenantApiTests(TestCase):
         self.assertIsNone(telegram_bot_id)
         self.assertIsNone(username)
 
+    def test_updating_a_verified_bot_token_clears_its_identity(self) -> None:
+        self.sign_in(self.admin_client, ADMIN_EMAIL, ADMIN_PASSWORD)
+        old_token = "111111:AAH_valid_token_one_12345"
+        verified = self.admin_client.post(
+            "/api/admin/bots/1/verify-token",
+            headers=HEADERS,
+            json={"bot_token": old_token},
+        )
+        self.assertEqual(verified.status_code, 200)
+        self.assertEqual(verified.json()["telegram_bot_id"], 111111)
+
+        updated = self.admin_client.put(
+            "/api/admin/bots/1",
+            headers=HEADERS,
+            json={
+                "name": "Primary Bot",
+                "owner_telegram_id": 42,
+                "status": "active",
+                "bot_token": "222222:AAH_valid_token_two_12345",
+            },
+        )
+
+        self.assertEqual(updated.status_code, 200)
+        self.assertTrue(updated.json()["has_token"])
+        self.assertIsNone(updated.json()["telegram_bot_id"])
+        self.assertIsNone(updated.json()["telegram_username"])
+        self.assertNotIn(old_token, updated.text)
+
     def test_multi_tenant_lifecycle_rbac_isolation_and_verification(self) -> None:
         # 1. Super Admin creates Tenant B (max_bots=1) + Owner B
         admin_session = self.sign_in(self.admin_client, ADMIN_EMAIL, ADMIN_PASSWORD)
