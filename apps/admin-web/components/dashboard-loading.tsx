@@ -34,7 +34,7 @@ export function DashboardSessionLoading() {
   return (
     <div className="min-h-svh p-3 md:p-4" role="status" aria-label={t("dashboard.loading")}>
       <div className="flex min-h-[calc(100svh-1.5rem)] w-full overflow-hidden rounded-xl border bg-background md:min-h-[calc(100svh-2rem)]">
-        <aside className="hidden w-56 shrink-0 flex-col border-r bg-sidebar p-4 md:flex">
+        <aside className="hidden w-72 shrink-0 flex-col border-r bg-sidebar p-4 md:flex">
           <div className="flex items-center gap-3">
             <Skeleton className="size-8 rounded-lg" />
             <div className="flex-1 space-y-1.5">

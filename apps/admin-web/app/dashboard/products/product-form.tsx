@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Textarea } from "@/components/ui/textarea"
-import { AdminApiError, adminErrorText, adminRequest, formatVnd, jsonRequest } from "@/lib/admin-api"
+import { AdminApiError, adminErrorText, adminRequestForBot, formatVnd, jsonRequest } from "@/lib/admin-api"
 
 export type CategoryOption = {
   id: number
@@ -54,6 +54,7 @@ function resolveInitialCategoryId(
 }
 
 export function ProductForm({
+  botId,
   product,
   categoryOptions,
   defaultCategoryId,
@@ -61,6 +62,7 @@ export function ProductForm({
   onSaved,
   onUnauthorized,
 }: {
+  botId: number
   product: Product | null
   categoryOptions: CategoryOption[]
   defaultCategoryId?: number | null
@@ -169,7 +171,8 @@ export function ProductForm({
     setSaving(true)
     setError("")
     try {
-      await adminRequest(
+      await adminRequestForBot(
+        botId,
         product ? `/products/${product.id}` : "/products",
         jsonRequest(product ? "PUT" : "POST", {
           category_id: parsedCategoryId,

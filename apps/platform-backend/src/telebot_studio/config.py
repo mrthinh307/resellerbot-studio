@@ -103,5 +103,8 @@ def load_database_url() -> URL:
         raise SystemExit(
             "DATABASE_URL is missing. Set a PostgreSQL/NeonDB connection string in .env."
         )
-    url, _ = normalize_database_url(raw)
-    return url
+    url = make_url(raw)
+    if url.get_backend_name() in _POSTGRES_BACKENDS:
+        return url
+    normalized, _ = normalize_database_url_obj(url)
+    return normalized

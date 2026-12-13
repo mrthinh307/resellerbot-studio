@@ -1,5 +1,5 @@
-from asyncio import Lock, to_thread
-from collections import deque
+from asyncio import Semaphore, to_thread
+from collections import OrderedDict, deque
 from hmac import digest
 from secrets import token_urlsafe
 from time import monotonic
@@ -15,6 +15,7 @@ COOKIE_NAME = "telebot_admin"
 SESSION_TTL = 8 * 60 * 60
 _PASSWORD_HASH = PasswordHash.recommended()
 _DUMMY_PASSWORD_HASH = _PASSWORD_HASH.hash("telebot-studio-timing-guard")
+_MAX_PASSWORD_VERIFICATIONS = 4
 
 
 def hash_password(password: str) -> str:
@@ -22,6 +23,8 @@ def hash_password(password: str) -> str:
 
 
 class AdminAuth:
+    _MAX_LOGIN_KEYS = 4096
+
     def __init__(
         self,
         platform: PlatformRepository,
@@ -31,8 +34,8 @@ class AdminAuth:
         self._platform = platform
         self._sessions = sessions
         self._hmac_secret = hmac_secret
-        self._attempts: deque[float] = deque()
-        self._login_lock = Lock()
+        self._attempts: OrderedDict[tuple[str, str], deque[float]] = OrderedDict()
+        self._password_verifications = Semaphore(_MAX_PASSWORD_VERIFICATIONS)
 
     def _digest(self, token: str) -> str:
         return digest(
@@ -41,32 +44,53 @@ class AdminAuth:
             "sha256",
         ).hex()
 
-    async def login(self, email: str, password: str, previous_token: str | None) -> str:
-        async with self._login_lock:
-            now = monotonic()
-            while self._attempts and now - self._attempts[0] >= 60:
-                self._attempts.popleft()
-            if len(self._attempts) >= 5:
-                raise HTTPException(429, detail="rate_limited", headers={"Retry-After": "60"})
+    async def login(
+        self,
+        email: str,
+        password: str,
+        previous_token: str | None,
+        client_host: str | None = None,
+    ) -> str:
+        now = monotonic()
+        client_id = (client_host or "unknown").strip() or "unknown"
+        attempt_key = (client_id, email.strip().casefold())
+        attempts = self._attempts.get(attempt_key)
+        if attempts is None:
+            if len(self._attempts) >= self._MAX_LOGIN_KEYS:
+                self._attempts.popitem(last=False)
+            attempts = deque()
+            self._attempts[attempt_key] = attempts
+        else:
+            self._attempts.move_to_end(attempt_key)
+        while attempts and now - attempts[0] >= 60:
+            attempts.popleft()
+        if len(attempts) >= 5:
+            raise HTTPException(429, detail="rate_limited", headers={"Retry-After": "60"})
 
-            self._attempts.append(now)
+        if self._password_verifications.locked():
+            raise HTTPException(429, detail="rate_limited", headers={"Retry-After": "1"})
+        await self._password_verifications.acquire()
+        attempts.append(now)
+        try:
             record = await self._platform.get_user_by_email(email)
             target_hash = record[0].password_hash if record is not None else _DUMMY_PASSWORD_HASH
             try:
                 password_matches = await to_thread(_PASSWORD_HASH.verify, password, target_hash)
             except (UnknownHashError, ValueError):
                 raise HTTPException(503, detail="login_unavailable") from None
+        finally:
+            self._password_verifications.release()
 
-            if record is None or not password_matches:
-                raise HTTPException(401, detail="invalid_credentials")
+        if record is None or not password_matches:
+            raise HTTPException(401, detail="invalid_credentials")
 
-            user, tenant = record
-            if not user.is_active or (
-                user.role != "super_admin" and (tenant is None or tenant.status != "active")
-            ):
-                raise HTTPException(403, detail="account_disabled")
+        user, tenant = record
+        if not user.is_active or (
+            user.role != "super_admin" and (tenant is None or tenant.status != "active")
+        ):
+            raise HTTPException(403, detail="account_disabled")
 
-            self._attempts.clear()
+        self._attempts.pop(attempt_key, None)
 
         await self.logout(previous_token)
         token = token_urlsafe(32)

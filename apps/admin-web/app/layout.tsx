@@ -4,6 +4,7 @@ import { ThemeProvider } from "next-themes"
 
 import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { ClearLegacyBotConfigStorage } from "@/components/clear-legacy-bot-config-storage"
 import { RequestLocaleProvider } from "@/components/request-locale-provider"
 import { cn } from "@/lib/utils"
 
@@ -22,6 +23,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <html lang="vi" className={cn("font-sans", geist.variable)} suppressHydrationWarning>
             <body>
                 <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false}>
+                    <ClearLegacyBotConfigStorage />
                     <RequestLocaleProvider>
                         <TooltipProvider>{children}</TooltipProvider>
                         <Toaster />

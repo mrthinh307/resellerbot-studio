@@ -110,6 +110,18 @@ export async function adminRequest<T = void>(path: string, init?: RequestInit): 
   return response.status === 204 ? (undefined as T) : response.json()
 }
 
+export function adminRequestForBot<T = void>(
+  botId: number | null,
+  path: string,
+  init?: RequestInit,
+): Promise<T> {
+  if (botId === null) return Promise.reject(new Error("No active bot selected"))
+
+  const headers = new Headers(init?.headers)
+  headers.set("X-Bot-Id", String(botId))
+  return adminRequest<T>(path, { ...init, headers })
+}
+
 export function jsonRequest(method: "POST" | "PUT", body: object): RequestInit {
   return {
     method,
@@ -123,6 +135,7 @@ const DETAIL_MESSAGE_KEYS = new Map<string, MessageKey>([
   ["slug_exists", "api.slugExists"],
   ["email_exists", "api.emailExists"],
   ["invalid_bot_token", "api.invalidBotToken"],
+  ["bot_token_changed", "api.botTokenChanged"],
   ["telegram_unreachable", "api.telegramUnreachable"],
   ["telegram_bot_already_connected", "api.telegramBotConflict"],
   ["bot_token_missing", "api.botTokenMissing"],
