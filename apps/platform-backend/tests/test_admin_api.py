@@ -179,26 +179,13 @@ class AdminApiTests(TestCase):
 
         asyncio.run(fill_slots())
         try:
-            response = self.client.post(SESSION, json=LOGIN, headers=HEADERS)
+            responses = [self.client.post(SESSION, json=LOGIN, headers=HEADERS) for _ in range(5)]
         finally:
             for _ in range(_MAX_PASSWORD_VERIFICATIONS):
                 slots.release()
 
-        self.assertEqual(response.status_code, 429)
-        self.assertEqual(response.headers["retry-after"], "1")
-
-    def test_bounds_concurrent_password_hash_checks(self) -> None:
-        slots = self.app.state.admin_auth._password_verifications
-        for _ in range(_MAX_PASSWORD_VERIFICATIONS):
-            asyncio.run(slots.acquire())
-        try:
-            response = self.client.post(SESSION, json=LOGIN, headers=HEADERS)
-        finally:
-            for _ in range(_MAX_PASSWORD_VERIFICATIONS):
-                slots.release()
-
-        self.assertEqual(response.status_code, 429)
-        self.assertEqual(response.headers["retry-after"], "1")
+        self.assertTrue(all(response.status_code == 429 for response in responses))
+        self.login()
 
     def test_catalog_edits_reach_the_customer_database_and_are_audited(self) -> None:
         self.login()

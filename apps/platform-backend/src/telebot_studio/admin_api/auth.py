@@ -66,11 +66,11 @@ class AdminAuth:
             attempts.popleft()
         if len(attempts) >= 5:
             raise HTTPException(429, detail="rate_limited", headers={"Retry-After": "60"})
-        attempts.append(now)
 
         if self._password_verifications.locked():
             raise HTTPException(429, detail="rate_limited", headers={"Retry-After": "1"})
         await self._password_verifications.acquire()
+        attempts.append(now)
         try:
             record = await self._platform.get_user_by_email(email)
             target_hash = record[0].password_hash if record is not None else _DUMMY_PASSWORD_HASH
