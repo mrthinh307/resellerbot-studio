@@ -321,6 +321,7 @@ export function ProductManager() {
 
 function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
   const { t } = useLocale()
+  const { refreshSession } = useAdminSession()
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
@@ -839,6 +840,7 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
             } else {
               reloadCurrentPage()
             }
+            void refreshSession()
           }}
         />
       )}
@@ -850,6 +852,7 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
           onSaved={() => {
             setVisibility(null)
             reloadCurrentPage()
+            void refreshSession()
           }}
         />
       )}
@@ -861,6 +864,7 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
           onDeleted={() => {
             setDeleting(null)
             reloadCurrentPage()
+            void refreshSession()
           }}
         />
       )}
@@ -872,6 +876,7 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
           onCompleted={() => {
             setBulkAction(null)
             reloadCurrentPage()
+            void refreshSession()
           }}
         />
       )}

@@ -19,6 +19,8 @@ export type BotSummary = {
   status: string
   has_token: boolean
   is_verified: boolean
+  setup_completed_steps: number
+  setup_total_steps: number
 }
 
 export type AdminSessionResponse = {
@@ -67,6 +69,114 @@ export type TenantItem = {
   max_bots: number
   bot_count: number
   users: PlatformUserItem[]
+}
+
+export type BaseCurrencyMode = "locale_default" | "usd_only"
+
+export type ActivationChannel = "email" | "phone" | "custom"
+
+export type CompletionTemplatePair = {
+  vi: string
+  en: string
+}
+
+export type BotSettingsPayload = {
+  shop_name: string
+  tagline: string
+  banner_data_url: string | null
+  banner_file_name: string | null
+  telegram_support: string
+  zalo_support: string
+  custom_support_message: string
+  channel_link: string
+  topic_id: string
+  chat_id_or_username: string
+  markup_percent: number | null
+  base_currency: BaseCurrencyMode
+  sync_source_notifications: boolean
+  require_channel_join: boolean
+  restock_notifications: boolean
+  broadcast_mirroring: boolean
+  owner_order_alerts: boolean
+  show_api_key_button: boolean
+  completion_templates: Record<ActivationChannel, CompletionTemplatePair>
+}
+
+export type SupplierProviderType = "canboso_v2" | "generic_rest"
+
+export type SupplierSourceStatus = "connected" | "paused" | "error"
+
+export type SupplierSourceItem = {
+  id: number
+  bot_id: number
+  name: string
+  provider_type: SupplierProviderType
+  api_url: string
+  api_key_masked: string
+  status: SupplierSourceStatus
+  balance_vnd: number
+  catalog_count: number
+  last_synced_at: string | null
+}
+
+export type SetupStepKey =
+  | "bot_token"
+  | "shop_branding"
+  | "pricing_or_source"
+  | "catalog"
+  | "activate"
+
+export type SetupStepItem = {
+  key: SetupStepKey
+  required: boolean
+  completed: boolean
+}
+
+export type BotSetupStatus = {
+  completed_steps: number
+  total_steps: number
+  required_completed: number
+  required_total: number
+  can_activate: boolean
+  is_active: boolean
+  steps: SetupStepItem[]
+}
+
+export type BotConfigResponse = {
+  bot_id: number
+  name: string
+  slug: string
+  status: BotStatus
+  has_token: boolean
+  token_masked: string | null
+  is_verified: boolean
+  telegram_bot_id: number | null
+  telegram_username: string | null
+  owner_telegram_id: number | null
+  settings: BotSettingsPayload
+  sources: SupplierSourceItem[]
+  setup: BotSetupStatus
+}
+
+export type BotConfigUpdatePayload = BotSettingsPayload & {
+  owner_telegram_id: number | null
+  bot_token?: string | null
+  clear_token?: boolean
+}
+
+export type SupplierSourceCreatePayload = {
+  name: string
+  provider_type: SupplierProviderType
+  api_url: string
+  api_key: string
+}
+
+export type SupplierSourceUpdatePayload = {
+  name: string
+  provider_type: SupplierProviderType
+  api_url: string
+  api_key?: string | null
+  status: SupplierSourceStatus
 }
 
 let activeBotHeaderId: number | null = null
@@ -122,7 +232,10 @@ export function adminRequestForBot<T = void>(
   return adminRequest<T>(path, { ...init, headers })
 }
 
-export function jsonRequest(method: "POST" | "PUT", body: object): RequestInit {
+export function jsonRequest(method: "POST" | "PUT" | "DELETE", body?: object): RequestInit {
+  if (body === undefined) {
+    return { method }
+  }
   return {
     method,
     headers: { "Content-Type": "application/json" },
@@ -144,6 +257,12 @@ const DETAIL_MESSAGE_KEYS = new Map<string, MessageKey>([
   ["bot_required", "api.botRequired"],
   ["account_disabled", "login.accountDisabled"],
   ["forbidden", "api.forbidden"],
+  ["banner_too_large", "api.bannerTooLarge"],
+  ["invalid_banner_image", "api.invalidBannerImage"],
+  ["invalid_source_url", "api.invalidSourceUrl"],
+  ["setup_incomplete", "api.setupIncomplete"],
+  ["source_not_found", "api.sourceNotFound"],
+  ["invalid_zalo_support", "shopContent.invalidZaloPhone"],
 ])
 
 export function adminErrorText(error: unknown, t: Translator): string {

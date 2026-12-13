@@ -302,6 +302,7 @@ export function CategoryManager() {
 
 function CategoryManagerForBot({ activeBotId }: { activeBotId: number | null }) {
   const { t } = useLocale()
+  const { refreshSession } = useAdminSession()
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
@@ -686,25 +687,26 @@ function CategoryManagerForBot({ activeBotId }: { activeBotId: number | null }) 
         onSaved={() => {
           setEditor(null)
           loadPage(editor === "new" ? { status: "hidden", pageIndex: 0 } : {})
+          void refreshSession()
         }}
       />}
       {visibility && activeBotId !== null && <CategoryVisibilityDialog
         botId={activeBotId}
         category={visibility}
         onClose={() => setVisibility(null)}
-        onSaved={() => { setVisibility(null); loadPage() }}
+        onSaved={() => { setVisibility(null); loadPage(); void refreshSession() }}
       />}
       {deleting && activeBotId !== null && <CategoryDeleteDialog
         botId={activeBotId}
         category={deleting}
         onClose={() => setDeleting(null)}
-        onDeleted={() => { setDeleting(null); loadPage() }}
+        onDeleted={() => { setDeleting(null); loadPage(); void refreshSession() }}
       />}
       {bulkAction && activeBotId !== null && <BulkCategoryActionDialog
         action={bulkAction}
         botId={activeBotId}
         onClose={() => setBulkAction(null)}
-        onCompleted={() => { setBulkAction(null); loadPage() }}
+        onCompleted={() => { setBulkAction(null); loadPage(); void refreshSession() }}
       />}
     </div>
   )

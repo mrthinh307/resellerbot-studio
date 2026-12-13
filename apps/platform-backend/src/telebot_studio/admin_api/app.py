@@ -1,9 +1,12 @@
+import base64
+import binascii
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from secrets import token_urlsafe
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramNetworkError, TelegramUnauthorizedError
@@ -28,6 +31,13 @@ from telebot_studio.catalog_admin import (
 )
 from telebot_studio.config import load_database_url
 from telebot_studio.db.admin_sessions import AdminSessionRepository, SessionAuthRow
+from telebot_studio.db.bot_config import (
+    BotActivateStatus,
+    BotConfigRepository,
+    BotConfigSnapshot,
+    BotSetupProgress,
+    SupplierSourceResultStatus,
+)
 from telebot_studio.db.catalog import (
     CatalogRepository,
     CategoryDeleteResult,
@@ -36,7 +46,7 @@ from telebot_studio.db.catalog import (
 )
 from telebot_studio.db.engine import database_engine
 from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import BotInstance, CatalogCategory, PlatformUser
+from telebot_studio.db.models import BotInstance, CatalogCategory, PlatformUser, SupplierSource
 from telebot_studio.db.platform import (
     BotCreateStatus,
     BotDeleteStatus,
@@ -53,12 +63,16 @@ PREFIX = "/api/admin"
 CategoryId = Annotated[int, Path(ge=1, le=2**63 - 1)]
 ProductId = Annotated[int, Path(ge=1, le=2**63 - 1)]
 BotId = Annotated[int, Path(ge=1, le=2**63 - 1)]
+SourceId = Annotated[int, Path(ge=1, le=2**63 - 1)]
 TenantId = Annotated[int, Path(ge=1, le=2**63 - 1)]
 UserId = Annotated[int, Path(ge=1, le=2**63 - 1)]
 PositiveId = Annotated[int, Field(ge=1, le=2**63 - 1)]
 
 _SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_BANNER_DATA_URL_RE = re.compile(r"^data:image/(jpeg|png|webp);base64,([A-Za-z0-9+/=\r\n]+)$")
+_ZALO_PHONE_RE = re.compile(r"^\d{10}$")
+_MAX_BANNER_BYTES = 512_000
 
 
 @dataclass(frozen=True)
@@ -108,6 +122,71 @@ def _validate_nonempty_name(value: str, max_len: int = 120) -> str:
     return cleaned
 
 
+def _validate_banner_data_url(value: str | None) -> str | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    match = _BANNER_DATA_URL_RE.fullmatch(stripped)
+    if match is None:
+        raise HTTPException(400, detail="invalid_banner_image")
+    image_format, raw_payload = match.groups()
+    compact_payload = raw_payload.replace("\r", "").replace("\n", "")
+    if not compact_payload:
+        raise HTTPException(400, detail="invalid_banner_image")
+    try:
+        raw_bytes = base64.b64decode(compact_payload, validate=True)
+    except (ValueError, binascii.Error):
+        raise HTTPException(400, detail="invalid_banner_image") from None
+    if len(raw_bytes) == 0:
+        raise HTTPException(400, detail="invalid_banner_image")
+    if len(raw_bytes) > _MAX_BANNER_BYTES:
+        raise HTTPException(400, detail="banner_too_large")
+    valid_magic = (
+        (image_format == "jpeg" and raw_bytes.startswith(b"\xff\xd8\xff"))
+        or (image_format == "png" and raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+        or (
+            image_format == "webp"
+            and len(raw_bytes) >= 12
+            and raw_bytes[:4] == b"RIFF"
+            and raw_bytes[8:12] == b"WEBP"
+        )
+    )
+    if not valid_magic:
+        raise HTTPException(400, detail="invalid_banner_image")
+    return f"data:image/{image_format};base64,{compact_payload}"
+
+
+def _validate_http_url(value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > 500:
+        raise HTTPException(400, detail="invalid_source_url")
+    try:
+        parts = urlsplit(cleaned)
+    except ValueError:
+        raise HTTPException(400, detail="invalid_source_url") from None
+    if parts.scheme.lower() not in {"http", "https"} or not parts.netloc or not parts.hostname:
+        raise HTTPException(400, detail="invalid_source_url")
+    return cleaned
+
+
+def _validate_zalo_support(value: str) -> str:
+    cleaned = value.strip()
+    if cleaned and not _ZALO_PHONE_RE.fullmatch(cleaned):
+        raise HTTPException(400, detail="invalid_zalo_support")
+    return cleaned
+
+
+def _resolve_token_update(
+    bot_token: SecretStr | None, clear_token: bool, cipher: SecretCipher
+) -> tuple[bool, str | None]:
+    raw_token = bot_token.get_secret_value().strip() if bot_token else ""
+    if clear_token:
+        return True, None
+    if raw_token:
+        return True, cipher.encrypt(raw_token)
+    return False, None
+
+
 class LoginForm(BaseModel):
     email: str = Field(min_length=1, max_length=254)
     password: SecretStr = Field(min_length=1, max_length=256)
@@ -140,6 +219,8 @@ class BotSummaryView(BaseModel):
     status: str
     has_token: bool
     is_verified: bool
+    setup_completed_steps: int = 0
+    setup_total_steps: int = 5
 
 
 class AdminSessionView(BaseModel):
@@ -200,6 +281,134 @@ class BotView(BaseModel):
     enabled_modules: list[str]
     category_count: int
     product_count: int
+
+
+class BotSetupStepView(BaseModel):
+    key: str
+    required: bool
+    completed: bool
+
+
+class BotSetupProgressView(BaseModel):
+    steps: list[BotSetupStepView]
+    completed_steps: int
+    total_steps: int
+    required_completed: int
+    required_total: int
+    can_activate: bool
+    is_active: bool
+
+
+class SupplierSourceView(BaseModel):
+    id: int
+    bot_id: int
+    name: str
+    provider_type: str
+    api_url: str
+    api_key_masked: str
+    status: str
+    balance_vnd: int
+    catalog_count: int
+    last_synced_at: str | None
+
+
+class SupplierSourceCreateForm(BaseModel):
+    name: str
+    provider_type: str = "canboso_v2"
+    api_url: str
+    api_key: SecretStr = Field(min_length=1, max_length=512)
+    status: Literal["connected", "paused", "error", "disabled"] = "connected"
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return _validate_nonempty_name(value)
+
+    @field_validator("provider_type")
+    @classmethod
+    def validate_provider_type(cls, value: str) -> str:
+        return _validate_nonempty_name(value, max_len=32)
+
+
+class SupplierSourceUpdateForm(BaseModel):
+    name: str
+    provider_type: str = "canboso_v2"
+    api_url: str
+    api_key: SecretStr | None = Field(default=None, max_length=512)
+    status: Literal["connected", "paused", "error", "disabled"] = "connected"
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return _validate_nonempty_name(value)
+
+    @field_validator("provider_type")
+    @classmethod
+    def validate_provider_type(cls, value: str) -> str:
+        return _validate_nonempty_name(value, max_len=32)
+
+
+class BotSettingsView(BaseModel):
+    shop_name: str
+    tagline: str
+    banner_data_url: str | None
+    banner_file_name: str | None
+    telegram_support: str
+    zalo_support: str
+    custom_support_message: str
+    channel_link: str
+    topic_id: str
+    chat_id_or_username: str
+    markup_percent: int | None
+    base_currency: str
+    sync_source_notifications: bool
+    require_channel_join: bool
+    restock_notifications: bool
+    broadcast_mirroring: bool
+    owner_order_alerts: bool
+    show_api_key_button: bool
+    completion_templates: dict[str, dict[str, str]]
+
+
+class BotConfigUpdateForm(BaseModel):
+    bot_token: SecretStr | None = None
+    clear_token: StrictBool = False
+    owner_telegram_id: StrictInt | None = Field(default=None, ge=1, le=2**63 - 1)
+    shop_name: str = Field(default="", max_length=120)
+    tagline: str = Field(default="", max_length=2000)
+    banner_data_url: str | None = None
+    banner_file_name: str | None = Field(default=None, max_length=255)
+    telegram_support: str = Field(default="", max_length=120)
+    zalo_support: str = Field(default="", max_length=120)
+    custom_support_message: str = Field(default="", max_length=2000)
+    channel_link: str = Field(default="", max_length=255)
+    topic_id: str = Field(default="", max_length=32)
+    chat_id_or_username: str = Field(default="", max_length=120)
+    markup_percent: StrictInt | None = Field(default=None, ge=0, le=1000)
+    base_currency: str = Field(default="locale_default", max_length=24)
+    sync_source_notifications: StrictBool = True
+    require_channel_join: StrictBool = False
+    restock_notifications: StrictBool = False
+    broadcast_mirroring: StrictBool = False
+    owner_order_alerts: StrictBool = True
+    show_api_key_button: StrictBool = True
+    completion_templates: dict[str, dict[str, str]] | None = None
+
+
+class BotConfigView(BaseModel):
+    bot_id: int
+    name: str
+    slug: str
+    status: str
+    has_token: bool
+    token_masked: str | None
+    is_verified: bool
+    telegram_bot_id: int | None
+    telegram_username: str | None
+    owner_telegram_id: int | None
+    settings: BotSettingsView
+    sources: list[SupplierSourceView]
+    setup: BotSetupProgressView
 
 
 class PlatformUserView(BaseModel):
@@ -412,6 +621,10 @@ def get_platform(request: Request) -> PlatformRepository:
     return request.app.state.platform
 
 
+def get_bot_config(request: Request) -> BotConfigRepository:
+    return request.app.state.bot_config
+
+
 def get_sessions_repo(request: Request) -> AdminSessionRepository:
     return request.app.state.sessions_repo
 
@@ -480,6 +693,7 @@ SuperAdmin = Annotated[SessionAuthRow, Depends(require_super_admin)]
 ActiveBot = Annotated[BotInstance, Depends(resolve_active_bot)]
 Catalog = Annotated[CatalogRepository, Depends(get_catalog)]
 Platform = Annotated[PlatformRepository, Depends(get_platform)]
+BotConfig = Annotated[BotConfigRepository, Depends(get_bot_config)]
 SessionsRepo = Annotated[AdminSessionRepository, Depends(get_sessions_repo)]
 Cipher = Annotated[SecretCipher, Depends(get_cipher)]
 Verifier = Annotated[TokenVerifier, Depends(get_token_verifier)]
@@ -509,7 +723,7 @@ def _tenant_view(details: TenantWithDetails) -> TenantView:
     )
 
 
-def _bot_summary(bot: BotInstance) -> BotSummaryView:
+def _bot_summary(bot: BotInstance, setup: BotSetupProgress | None = None) -> BotSummaryView:
     return BotSummaryView(
         id=bot.id,
         tenant_id=bot.tenant_id,
@@ -519,17 +733,22 @@ def _bot_summary(bot: BotInstance) -> BotSummaryView:
         status=bot.status,
         has_token=bool(bot.bot_token_encrypted),
         is_verified=bot.telegram_bot_id is not None,
+        setup_completed_steps=setup.completed_steps if setup is not None else 0,
+        setup_total_steps=setup.total_steps if setup is not None else 5,
     )
+
+
+def _mask_encrypted_secret(encrypted: str | None, cipher: SecretCipher) -> str | None:
+    if not encrypted:
+        return None
+    try:
+        return mask_secret(cipher.decrypt(encrypted))
+    except ValueError:
+        return "***"
 
 
 def _bot_view(row: BotWithCounts, cipher: SecretCipher) -> BotView:
     bot = row.bot
-    token_masked: str | None = None
-    if bot.bot_token_encrypted:
-        try:
-            token_masked = mask_secret(cipher.decrypt(bot.bot_token_encrypted))
-        except ValueError:
-            token_masked = "***"
     return BotView(
         id=bot.id,
         tenant_id=bot.tenant_id,
@@ -538,7 +757,7 @@ def _bot_view(row: BotWithCounts, cipher: SecretCipher) -> BotView:
         name=bot.name,
         slug=bot.slug,
         has_token=bool(bot.bot_token_encrypted),
-        token_masked=token_masked,
+        token_masked=_mask_encrypted_secret(bot.bot_token_encrypted, cipher),
         telegram_bot_id=bot.telegram_bot_id,
         telegram_username=bot.telegram_username,
         owner_telegram_id=bot.owner_telegram_id,
@@ -546,6 +765,74 @@ def _bot_view(row: BotWithCounts, cipher: SecretCipher) -> BotView:
         enabled_modules=list(bot.enabled_modules),
         category_count=row.category_count,
         product_count=row.product_count,
+    )
+
+
+def _supplier_source_view(source: SupplierSource, cipher: SecretCipher) -> SupplierSourceView:
+    return SupplierSourceView(
+        id=source.id,
+        bot_id=source.bot_id,
+        name=source.name,
+        provider_type=source.provider_type,
+        api_url=source.api_url,
+        api_key_masked=_mask_encrypted_secret(source.api_key_encrypted, cipher) or "***",
+        status=source.status,
+        balance_vnd=source.balance_vnd,
+        catalog_count=source.catalog_count,
+        last_synced_at=(
+            source.last_synced_at.isoformat() if source.last_synced_at is not None else None
+        ),
+    )
+
+
+def _bot_config_view(snapshot: BotConfigSnapshot, cipher: SecretCipher) -> BotConfigView:
+    bot = snapshot.bot
+    cfg = snapshot.settings
+    return BotConfigView(
+        bot_id=bot.id,
+        name=bot.name,
+        slug=bot.slug,
+        status=bot.status,
+        has_token=bool(bot.bot_token_encrypted),
+        token_masked=_mask_encrypted_secret(bot.bot_token_encrypted, cipher),
+        is_verified=bot.telegram_bot_id is not None,
+        telegram_bot_id=bot.telegram_bot_id,
+        telegram_username=bot.telegram_username,
+        owner_telegram_id=bot.owner_telegram_id,
+        settings=BotSettingsView(
+            shop_name=cfg.shop_name,
+            tagline=cfg.tagline,
+            banner_data_url=cfg.banner_data_url,
+            banner_file_name=cfg.banner_file_name,
+            telegram_support=cfg.telegram_support,
+            zalo_support=cfg.zalo_support,
+            custom_support_message=cfg.custom_support_message,
+            channel_link=cfg.channel_link,
+            topic_id=cfg.topic_id,
+            chat_id_or_username=cfg.chat_id_or_username,
+            markup_percent=cfg.markup_percent,
+            base_currency=cfg.base_currency,
+            sync_source_notifications=cfg.sync_source_notifications,
+            require_channel_join=cfg.require_channel_join,
+            restock_notifications=cfg.restock_notifications,
+            broadcast_mirroring=cfg.broadcast_mirroring,
+            owner_order_alerts=cfg.owner_order_alerts,
+            show_api_key_button=cfg.show_api_key_button,
+            completion_templates=cfg.completion_templates,
+        ),
+        sources=[_supplier_source_view(source, cipher) for source in snapshot.sources],
+        setup=BotSetupProgressView(
+            steps=[
+                BotSetupStepView(key=step.key, required=step.required, completed=step.completed)
+                for step in snapshot.setup.steps
+            ],
+            completed_steps=snapshot.setup.completed_steps,
+            total_steps=snapshot.setup.total_steps,
+            required_completed=snapshot.setup.required_completed,
+            required_total=snapshot.setup.required_total,
+            can_activate=snapshot.setup.can_activate,
+            is_active=snapshot.setup.is_active,
+        ),
     )
 
 
@@ -640,6 +927,7 @@ def create_app(
             app.state.cipher = SecretCipher(settings.encryption_key)
             app.state.admin_auth = AdminAuth(platform, sessions_repo, settings.encryption_key)
             app.state.catalog = CatalogRepository(sessions)
+            app.state.bot_config = BotConfigRepository(sessions)
             app.state.token_verifier = verifier
             yield
 
@@ -682,10 +970,13 @@ def create_app(
         return response
 
     @app.get(f"{PREFIX}/session", response_model=AdminSessionView)
-    async def session_status(session: Session, platform: Platform) -> AdminSessionView:
+    async def session_status(
+        session: Session, platform: Platform, bot_config: BotConfig
+    ) -> AdminSessionView:
         scope_tenant_id = _tenant_scope(session)
         bot_rows = await platform.list_bots_with_counts(tenant_id=scope_tenant_id)
-        bots = [_bot_summary(row.bot) for row in bot_rows]
+        progress_map = await bot_config.get_setup_progress_map([row.bot for row in bot_rows])
+        bots = [_bot_summary(row.bot, progress_map.get(row.bot.id)) for row in bot_rows]
         bot_ids = {bot.id for bot in bots}
         active_bot_id = session.active_bot_id if session.active_bot_id in bot_ids else None
         if active_bot_id is None and bots:
@@ -792,16 +1083,9 @@ def create_app(
         cipher: Cipher,
     ) -> BotView:
         scope_tenant_id = _tenant_scope(session)
-        raw_token = form.bot_token.get_secret_value().strip() if form.bot_token else ""
-        if form.clear_token:
-            update_token = True
-            encrypted_token: str | None = None
-        elif raw_token:
-            update_token = True
-            encrypted_token = cipher.encrypt(raw_token)
-        else:
-            update_token = False
-            encrypted_token = None
+        update_token, encrypted_token = _resolve_token_update(
+            form.bot_token, form.clear_token, cipher
+        )
 
         updated = await platform.update_bot(
             bot_id,
@@ -875,6 +1159,162 @@ def create_app(
         if result == BotDeleteStatus.PROTECTED:
             raise HTTPException(409, detail="protected_bot")
         return Response(status_code=204)
+
+    # Bot Config & Supplier Source Endpoints
+    @app.get(f"{PREFIX}/bots/{{bot_id}}/config")
+    async def get_bot_config_endpoint(
+        bot_id: BotId,
+        session: Session,
+        bot_config: BotConfig,
+        cipher: Cipher,
+    ) -> BotConfigView:
+        snapshot = await bot_config.get_bot_config(bot_id, tenant_id=_tenant_scope(session))
+        if snapshot is None:
+            raise HTTPException(404, detail="bot_not_found")
+        return _bot_config_view(snapshot, cipher)
+
+    @app.put(f"{PREFIX}/bots/{{bot_id}}/config")
+    async def update_bot_config_endpoint(
+        bot_id: BotId,
+        form: BotConfigUpdateForm,
+        session: Session,
+        bot_config: BotConfig,
+        cipher: Cipher,
+    ) -> BotConfigView:
+        banner_data_url = _validate_banner_data_url(form.banner_data_url)
+        zalo_support = _validate_zalo_support(form.zalo_support)
+        banner_file_name = (
+            (form.banner_file_name.strip() or None)
+            if banner_data_url is not None and form.banner_file_name is not None
+            else None
+        )
+        update_token, encrypted_token = _resolve_token_update(
+            form.bot_token, form.clear_token, cipher
+        )
+        snapshot = await bot_config.save_bot_config(
+            bot_id,
+            tenant_id=_tenant_scope(session),
+            owner_telegram_id=form.owner_telegram_id,
+            bot_token_encrypted=encrypted_token,
+            update_token=update_token,
+            shop_name=form.shop_name.strip(),
+            tagline=form.tagline.strip(),
+            banner_data_url=banner_data_url,
+            banner_file_name=banner_file_name,
+            telegram_support=form.telegram_support.strip(),
+            zalo_support=zalo_support,
+            custom_support_message=form.custom_support_message.strip(),
+            channel_link=form.channel_link.strip(),
+            topic_id=form.topic_id.strip(),
+            chat_id_or_username=form.chat_id_or_username.strip(),
+            markup_percent=form.markup_percent,
+            base_currency=form.base_currency.strip() or "locale_default",
+            sync_source_notifications=form.sync_source_notifications,
+            require_channel_join=form.require_channel_join,
+            restock_notifications=form.restock_notifications,
+            broadcast_mirroring=form.broadcast_mirroring,
+            owner_order_alerts=form.owner_order_alerts,
+            show_api_key_button=form.show_api_key_button,
+            completion_templates=form.completion_templates,
+        )
+        if snapshot is None:
+            raise HTTPException(404, detail="bot_not_found")
+        return _bot_config_view(snapshot, cipher)
+
+    @app.post(f"{PREFIX}/bots/{{bot_id}}/config/reset")
+    async def reset_bot_config_endpoint(
+        bot_id: BotId,
+        session: Session,
+        bot_config: BotConfig,
+        cipher: Cipher,
+    ) -> BotConfigView:
+        snapshot = await bot_config.reset_bot_settings(bot_id, tenant_id=_tenant_scope(session))
+        if snapshot is None:
+            raise HTTPException(404, detail="bot_not_found")
+        return _bot_config_view(snapshot, cipher)
+
+    @app.post(f"{PREFIX}/bots/{{bot_id}}/sources", status_code=201)
+    async def create_supplier_source_endpoint(
+        bot_id: BotId,
+        form: SupplierSourceCreateForm,
+        session: Session,
+        bot_config: BotConfig,
+        cipher: Cipher,
+    ) -> SupplierSourceView:
+        api_url = _validate_http_url(form.api_url)
+        raw_api_key = form.api_key.get_secret_value().strip()
+        if not raw_api_key:
+            raise HTTPException(400, detail="invalid_api_key")
+        source = await bot_config.create_supplier_source(
+            bot_id,
+            tenant_id=_tenant_scope(session),
+            name=form.name,
+            provider_type=form.provider_type,
+            api_url=api_url,
+            api_key_encrypted=cipher.encrypt(raw_api_key),
+            status=form.status,
+        )
+        if source is None:
+            raise HTTPException(404, detail="bot_not_found")
+        return _supplier_source_view(source, cipher)
+
+    @app.put(f"{PREFIX}/bots/{{bot_id}}/sources/{{source_id}}")
+    async def update_supplier_source_endpoint(
+        bot_id: BotId,
+        source_id: SourceId,
+        form: SupplierSourceUpdateForm,
+        session: Session,
+        bot_config: BotConfig,
+        cipher: Cipher,
+    ) -> SupplierSourceView:
+        api_url = _validate_http_url(form.api_url)
+        raw_api_key = form.api_key.get_secret_value().strip() if form.api_key else ""
+        encrypted_key = cipher.encrypt(raw_api_key) if raw_api_key else None
+        result, source = await bot_config.update_supplier_source(
+            bot_id,
+            source_id,
+            tenant_id=_tenant_scope(session),
+            name=form.name,
+            provider_type=form.provider_type,
+            api_url=api_url,
+            api_key_encrypted=encrypted_key,
+            status=form.status,
+        )
+        if result == SupplierSourceResultStatus.BOT_NOT_FOUND:
+            raise HTTPException(404, detail="bot_not_found")
+        if result == SupplierSourceResultStatus.SOURCE_NOT_FOUND or source is None:
+            raise HTTPException(404, detail="source_not_found")
+        return _supplier_source_view(source, cipher)
+
+    @app.delete(f"{PREFIX}/bots/{{bot_id}}/sources/{{source_id}}", status_code=204)
+    async def delete_supplier_source_endpoint(
+        bot_id: BotId,
+        source_id: SourceId,
+        session: Session,
+        bot_config: BotConfig,
+    ) -> Response:
+        result = await bot_config.delete_supplier_source(
+            bot_id, source_id, tenant_id=_tenant_scope(session)
+        )
+        if result == SupplierSourceResultStatus.BOT_NOT_FOUND:
+            raise HTTPException(404, detail="bot_not_found")
+        if result == SupplierSourceResultStatus.SOURCE_NOT_FOUND:
+            raise HTTPException(404, detail="source_not_found")
+        return Response(status_code=204)
+
+    @app.post(f"{PREFIX}/bots/{{bot_id}}/activate")
+    async def activate_bot_endpoint(
+        bot_id: BotId,
+        session: Session,
+        bot_config: BotConfig,
+        cipher: Cipher,
+    ) -> BotConfigView:
+        status, snapshot = await bot_config.activate_bot(bot_id, tenant_id=_tenant_scope(session))
+        if status == BotActivateStatus.NOT_FOUND:
+            raise HTTPException(404, detail="bot_not_found")
+        if status == BotActivateStatus.SETUP_INCOMPLETE or snapshot is None:
+            raise HTTPException(409, detail="setup_incomplete")
+        return _bot_config_view(snapshot, cipher)
 
     # Super Admin Platform Endpoints
     @app.get(f"{PREFIX}/platform/tenants")
