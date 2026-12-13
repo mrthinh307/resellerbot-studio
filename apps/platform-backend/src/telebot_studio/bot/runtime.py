@@ -11,6 +11,7 @@ from aiogram.exceptions import (
     TelegramConflictError,
     TelegramNetworkError,
     TelegramRetryAfter,
+    TelegramServerError,
     TelegramUnauthorizedError,
 )
 from aiogram.utils.token import TokenValidationError
@@ -133,6 +134,24 @@ class BotRuntimeManager:
 
         await self.dispatcher.feed_raw_update(bot, payload, bot_id=bot_id)
         return WebhookDispatchStatus.OK
+
+    async def retire_bot_webhook(self, bot_id: int, *, tenant_id: int | None = None) -> None:
+        runtime_bot = await self._config_repo.get_runtime_bot(bot_id, tenant_id=tenant_id)
+        if runtime_bot is None:
+            await self.close_bot(bot_id)
+            return
+
+        try:
+            bot = await self.get_bot_client(bot_id, runtime_bot.bot_token_encrypted)
+            await bot.delete_webhook(drop_pending_updates=False)
+        except Exception as error:
+            logger.warning(
+                "Could not delete the current webhook for bot %s (%s).",
+                bot_id,
+                type(error).__name__,
+            )
+        finally:
+            await self.close_bot(bot_id)
 
     async def sync_bot_runtime(
         self, bot_id: int, *, tenant_id: int | None = None
@@ -334,17 +353,39 @@ class MultiPollingRunner:
                     )
                     network_attempt = 0
                     for update in updates:
-                        offset = update.update_id + 1
                         try:
                             await self._runtime.dispatcher.feed_update(bot, update, bot_id=bot_id)
                         except asyncio.CancelledError:
                             raise
+                        except TelegramRetryAfter as exc:
+                            delay = max(1.0, float(exc.retry_after))
+                            logger.warning(
+                                "Rate limited handling update %s for bot %s; retrying in %.1fs.",
+                                update.update_id,
+                                bot_id,
+                                delay,
+                            )
+                            await asyncio.sleep(delay)
+                            break
+                        except (TelegramNetworkError, TelegramServerError) as exc:
+                            logger.warning(
+                                "Temporary Telegram error handling update %s for bot %s (%s); "
+                                "retrying in 1.0s.",
+                                update.update_id,
+                                bot_id,
+                                type(exc).__name__,
+                            )
+                            await asyncio.sleep(1.0)
+                            break
                         except Exception:
                             logger.exception(
                                 "Error handling update %s for bot %s",
                                 update.update_id,
                                 bot_id,
                             )
+                            offset = update.update_id + 1
+                        else:
+                            offset = update.update_id + 1
                 except asyncio.CancelledError:
                     raise
                 except (TelegramUnauthorizedError, TokenValidationError, InvalidToken) as exc:
@@ -377,14 +418,14 @@ class MultiPollingRunner:
                         delay,
                     )
                     await asyncio.sleep(delay)
-                except TelegramNetworkError as exc:
+                except (TelegramNetworkError, TelegramServerError) as exc:
                     network_attempt += 1
                     delay = min(30.0, float(2 ** min(network_attempt, 5)))
                     logger.warning(
-                        "Network error polling bot %s (%s): %s. Retrying in %.1fs.",
+                        "Temporary Telegram error polling bot %s (%s). Retrying in %.1fs.",
                         bot_id,
                         active_bot.slug,
-                        exc,
+                        type(exc).__name__,
                         delay,
                     )
                     await asyncio.sleep(delay)
