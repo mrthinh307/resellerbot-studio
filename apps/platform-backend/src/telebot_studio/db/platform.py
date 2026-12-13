@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from enum import StrEnum
+from secrets import token_urlsafe
 
 from sqlalchemy import ScalarSelect, func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -490,6 +491,7 @@ class PlatformRepository:
                 bot_token_encrypted=bot_token_encrypted,
                 telegram_bot_id=None,
                 telegram_username=None,
+                webhook_secret=token_urlsafe(32),
             )
 
         async with self._sessions.begin() as session:
@@ -521,7 +523,10 @@ class PlatformRepository:
             "telegram_username": telegram_username,
         }
         if bot_token_encrypted is not None:
-            values["bot_token_encrypted"] = bot_token_encrypted
+            values.update(
+                bot_token_encrypted=bot_token_encrypted,
+                webhook_secret=token_urlsafe(32),
+            )
 
         try:
             async with self._sessions.begin() as session:

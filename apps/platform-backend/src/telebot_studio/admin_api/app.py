@@ -653,6 +653,24 @@ def get_bot_runtime(request: Request) -> BotRuntimeManager:
     return request.app.state.bot_runtime
 
 
+async def _best_effort_runtime_sync(
+    bot_runtime: BotRuntimeManager,
+    bot_id: int,
+    *,
+    tenant_id: int | None,
+    reason: str,
+) -> None:
+    try:
+        await bot_runtime.sync_bot_runtime(bot_id, tenant_id=tenant_id)
+    except Exception as error:
+        logger.warning(
+            "Best-effort runtime sync failed after %s for bot %s (%s).",
+            reason,
+            bot_id,
+            type(error).__name__,
+        )
+
+
 async def require_session(
     request: Request, auth: Annotated[AdminAuth, Depends(get_auth)]
 ) -> SessionAuthRow:
@@ -1101,6 +1119,7 @@ def create_app(
         session: Session,
         platform: Platform,
         cipher: Cipher,
+        bot_runtime: BotRuntime,
     ) -> BotView:
         if session.role == "super_admin":
             target_tenant_id = form.tenant_id or 1
@@ -1130,6 +1149,13 @@ def create_app(
             raise HTTPException(409, detail="quota_exceeded")
         if status == BotCreateStatus.SLUG_EXISTS or created is None:
             raise HTTPException(409, detail="slug_exists")
+        if created.bot.status == "active" and bot_runtime.webhook_base_url:
+            await _best_effort_runtime_sync(
+                bot_runtime,
+                created.bot.id,
+                tenant_id=target_tenant_id,
+                reason="creating active bot",
+            )
         return _bot_view(created, cipher)
 
     @app.put(f"{PREFIX}/bots/{{bot_id}}")
@@ -1145,6 +1171,8 @@ def create_app(
         update_token, encrypted_token = _resolve_token_update(
             form.bot_token, form.clear_token, cipher
         )
+        if update_token:
+            await bot_runtime.retire_bot_webhook(bot_id, tenant_id=scope_tenant_id)
 
         updated = await platform.update_bot(
             bot_id,
@@ -1157,15 +1185,10 @@ def create_app(
         )
         if updated is None:
             raise HTTPException(404, detail="bot_not_found")
-        if bot_runtime.webhook_base_url and form.status in {"paused", "draft"}:
-            try:
-                await bot_runtime.sync_bot_runtime(bot_id, tenant_id=scope_tenant_id)
-            except Exception:
-                logger.warning(
-                    "Best-effort runtime sync failed after updating bot %s.",
-                    bot_id,
-                    exc_info=True,
-                )
+        if bot_runtime.webhook_base_url:
+            await _best_effort_runtime_sync(
+                bot_runtime, bot_id, tenant_id=scope_tenant_id, reason="updating bot"
+            )
         elif form.status in {"paused", "draft"} or update_token:
             await bot_runtime.close_bot(bot_id)
         return _bot_view(updated, cipher)
@@ -1177,6 +1200,7 @@ def create_app(
         platform: Platform,
         cipher: Cipher,
         token_verifier_fn: Verifier,
+        bot_runtime: BotRuntime,
         form: BotVerifyTokenForm | None = Body(default=None),
     ) -> BotView:
         scope_tenant_id = _tenant_scope(session)
@@ -1201,6 +1225,8 @@ def create_app(
             raise HTTPException(400, detail="bot_token_missing")
 
         identity = await token_verifier_fn(plain_token)
+        if encrypted_override is not None:
+            await bot_runtime.retire_bot_webhook(bot_id, tenant_id=scope_tenant_id)
         status, updated = await platform.save_bot_verification(
             bot_id,
             telegram_bot_id=identity.telegram_bot_id,
@@ -1215,6 +1241,16 @@ def create_app(
             raise HTTPException(409, detail="bot_token_changed")
         if status == BotVerificationStatus.NOT_FOUND or updated is None:
             raise HTTPException(404, detail="bot_not_found")
+        if encrypted_override is not None:
+            if bot_runtime.webhook_base_url:
+                await _best_effort_runtime_sync(
+                    bot_runtime,
+                    bot_id,
+                    tenant_id=scope_tenant_id,
+                    reason="verifying bot token",
+                )
+            else:
+                await bot_runtime.close_bot(bot_id)
         return _bot_view(updated, cipher)
 
     @app.delete(f"{PREFIX}/bots/{{bot_id}}", status_code=204)
@@ -1224,7 +1260,10 @@ def create_app(
         platform: Platform,
         bot_runtime: BotRuntime,
     ) -> Response:
-        result = await platform.delete_bot(bot_id, tenant_id=_tenant_scope(session))
+        scope_tenant_id = _tenant_scope(session)
+        if bot_id != 1:
+            await bot_runtime.retire_bot_webhook(bot_id, tenant_id=scope_tenant_id)
+        result = await platform.delete_bot(bot_id, tenant_id=scope_tenant_id)
         if result == BotDeleteStatus.NOT_FOUND:
             raise HTTPException(404, detail="bot_not_found")
         if result == BotDeleteStatus.PROTECTED:
@@ -1254,6 +1293,7 @@ def create_app(
         cipher: Cipher,
         bot_runtime: BotRuntime,
     ) -> BotConfigView:
+        scope_tenant_id = _tenant_scope(session)
         banner_data_url = _validate_banner_data_url(form.banner_data_url)
         zalo_support = _validate_zalo_support(form.zalo_support)
         banner_file_name = (
@@ -1264,9 +1304,11 @@ def create_app(
         update_token, encrypted_token = _resolve_token_update(
             form.bot_token, form.clear_token, cipher
         )
+        if update_token:
+            await bot_runtime.retire_bot_webhook(bot_id, tenant_id=scope_tenant_id)
         snapshot = await bot_config.save_bot_config(
             bot_id,
-            tenant_id=_tenant_scope(session),
+            tenant_id=scope_tenant_id,
             owner_telegram_id=form.owner_telegram_id,
             bot_token_encrypted=encrypted_token,
             update_token=update_token,
@@ -1292,7 +1334,14 @@ def create_app(
         )
         if snapshot is None:
             raise HTTPException(404, detail="bot_not_found")
-        if update_token:
+        if bot_runtime.webhook_base_url and snapshot.bot.status == "active":
+            await _best_effort_runtime_sync(
+                bot_runtime,
+                bot_id,
+                tenant_id=scope_tenant_id,
+                reason="saving bot config",
+            )
+        elif update_token:
             await bot_runtime.close_bot(bot_id)
         return _bot_config_view(snapshot, cipher)
 
@@ -1302,10 +1351,19 @@ def create_app(
         session: Session,
         bot_config: BotConfig,
         cipher: Cipher,
+        bot_runtime: BotRuntime,
     ) -> BotConfigView:
-        snapshot = await bot_config.reset_bot_settings(bot_id, tenant_id=_tenant_scope(session))
+        scope_tenant_id = _tenant_scope(session)
+        snapshot = await bot_config.reset_bot_settings(bot_id, tenant_id=scope_tenant_id)
         if snapshot is None:
             raise HTTPException(404, detail="bot_not_found")
+        if bot_runtime.webhook_base_url and snapshot.bot.status == "active":
+            await _best_effort_runtime_sync(
+                bot_runtime,
+                bot_id,
+                tenant_id=scope_tenant_id,
+                reason="resetting bot config",
+            )
         return _bot_config_view(snapshot, cipher)
 
     @app.post(f"{PREFIX}/bots/{{bot_id}}/sources", status_code=201)

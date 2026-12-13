@@ -470,6 +470,7 @@ class BotConfigRepository:
                 bot.bot_token_encrypted = bot_token_encrypted
                 bot.telegram_bot_id = None
                 bot.telegram_username = None
+                bot.webhook_secret = token_urlsafe(32)
 
             await _upsert_bot_setting(session, bot_id, state)
 
@@ -635,12 +636,14 @@ class BotConfigRepository:
                 if bot.bot_token_encrypted
             ]
 
-    async def get_runtime_bot(self, bot_id: int) -> ActiveRuntimeBot | None:
+    async def get_runtime_bot(
+        self, bot_id: int, *, tenant_id: int | None = None
+    ) -> ActiveRuntimeBot | None:
         stmt = (
             select(BotInstance, BotSetting)
             .outerjoin(BotSetting, BotSetting.bot_id == BotInstance.id)
             .where(
-                BotInstance.id == bot_id,
+                *_bot_filters(bot_id, tenant_id),
                 BotInstance.bot_token_encrypted.is_not(None),
             )
         )
