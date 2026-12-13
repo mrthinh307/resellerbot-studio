@@ -138,7 +138,8 @@ class BotRuntimeManager:
     async def retire_bot_webhook(self, bot_id: int, *, tenant_id: int | None = None) -> None:
         runtime_bot = await self._config_repo.get_runtime_bot(bot_id, tenant_id=tenant_id)
         if runtime_bot is None:
-            await self.close_bot(bot_id)
+            if tenant_id is None:
+                await self.close_bot(bot_id)
             return
 
         try:
