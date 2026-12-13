@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from secrets import token_urlsafe
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -133,6 +134,19 @@ class BotConfigSnapshot:
     setup: BotSetupProgress
 
 
+@dataclass(frozen=True)
+class ActiveRuntimeBot:
+    bot_id: int
+    slug: str
+    name: str
+    status: str
+    bot_token_encrypted: str
+    webhook_secret: str | None
+    show_api_key_button: bool
+    enabled_modules: tuple[str, ...]
+    telegram_username: str | None
+
+
 def _default_settings_state(shop_name: str) -> BotSettingsState:
     return BotSettingsState(
         shop_name=shop_name,
@@ -260,6 +274,20 @@ def _compute_setup_progress(
         required_total=sum(1 for step in steps if step.required),
         can_activate=step_token.completed and step_branding.completed,
         is_active=bot.status == "active",
+    )
+
+
+def _runtime_bot_from_row(bot: BotInstance, setting: BotSetting | None) -> ActiveRuntimeBot:
+    return ActiveRuntimeBot(
+        bot_id=bot.id,
+        slug=bot.slug,
+        name=bot.name,
+        status=bot.status,
+        bot_token_encrypted=bot.bot_token_encrypted or "",
+        webhook_secret=bot.webhook_secret,
+        show_api_key_button=True if setting is None else bool(setting.show_api_key_button),
+        enabled_modules=tuple(str(module) for module in (bot.enabled_modules or ())),
+        telegram_username=bot.telegram_username,
     )
 
 
@@ -567,6 +595,60 @@ class BotConfigRepository:
             if not (_is_token_ready(bot) and _is_branding_ready(settings_state)):
                 return BotActivateStatus.SETUP_INCOMPLETE, None
 
+            if not bot.webhook_secret:
+                bot.webhook_secret = token_urlsafe(32)
             bot.status = "active"
 
         return BotActivateStatus.ACTIVATED, await self.get_bot_config(bot_id, tenant_id=tenant_id)
+
+    async def ensure_webhook_secret(
+        self, bot_id: int, *, tenant_id: int | None = None
+    ) -> str | None:
+        async with self._sessions.begin() as session:
+            bot = await _lock_bot(session, bot_id, tenant_id=tenant_id)
+            if bot is None:
+                return None
+            if not bot.webhook_secret:
+                bot.webhook_secret = token_urlsafe(32)
+            secret = bot.webhook_secret
+        return secret
+
+    async def list_active_runtime_bots(
+        self, *, bot_id: int | None = None
+    ) -> list[ActiveRuntimeBot]:
+        stmt = (
+            select(BotInstance, BotSetting)
+            .outerjoin(BotSetting, BotSetting.bot_id == BotInstance.id)
+            .where(
+                BotInstance.status == "active",
+                BotInstance.bot_token_encrypted.is_not(None),
+            )
+            .order_by(BotInstance.id)
+        )
+        if bot_id is not None:
+            stmt = stmt.where(BotInstance.id == bot_id)
+        async with self._sessions() as session:
+            rows = (await session.execute(stmt)).all()
+            return [
+                _runtime_bot_from_row(bot, setting)
+                for bot, setting in rows
+                if bot.bot_token_encrypted
+            ]
+
+    async def get_runtime_bot(self, bot_id: int) -> ActiveRuntimeBot | None:
+        stmt = (
+            select(BotInstance, BotSetting)
+            .outerjoin(BotSetting, BotSetting.bot_id == BotInstance.id)
+            .where(
+                BotInstance.id == bot_id,
+                BotInstance.bot_token_encrypted.is_not(None),
+            )
+        )
+        async with self._sessions() as session:
+            row = (await session.execute(stmt)).first()
+            if row is None:
+                return None
+            bot, setting = row
+            if not bot.bot_token_encrypted:
+                return None
+            return _runtime_bot_from_row(bot, setting)
