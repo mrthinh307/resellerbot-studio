@@ -13,6 +13,20 @@ jobs:
   checks:
     name: Repository checks
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: telebot_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -23,17 +37,36 @@ jobs:
           python-version-file: .python-version
           cache: pip
           cache-dependency-path: |
-            requirements.txt
-            requirements-dev.txt
-      - name: Install dependencies
-        run: python -m pip install -r requirements-dev.txt
+            apps/platform-backend/pyproject.toml
+            apps/platform-backend/requirements.txt
+            apps/platform-backend/requirements-dev.txt
+      - name: Install Python dependencies
+        run: python -m pip install -e ./apps/platform-backend -r apps/platform-backend/requirements-dev.txt
       - name: Check files
         run: python -m pre_commit run --all-files
-      - name: Test
-        run: python -m unittest discover -s tests
+      - name: Test Python backend
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/telebot_test
+        run: python -m unittest discover -s apps/platform-backend/tests
       - name: Check pull request commits
         if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: cz check --rev-range "$BASE_SHA..$HEAD_SHA"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/admin-web/package-lock.json
+      - name: Install Admin Web dependencies
+        working-directory: apps/admin-web
+        run: npm ci
+      - name: Lint Admin Web
+        working-directory: apps/admin-web
+        run: npm run lint
+      - name: Build Admin Web
+        working-directory: apps/admin-web
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: npm run build

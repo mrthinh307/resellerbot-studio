@@ -1,0 +1,40 @@
+# Telegram Bot Platform (Flagship: SUPER MAX STORE)
+
+This project is evolving from the single-bot **SUPER MAX STORE** into a **commercializable, multi-tenant Telegram Bot Platform (SaaS)**. Merchants sign into the Admin Portal to set up and operate their own Telegram bots from A to Z: creating or connecting a BotFather token, customizing shop branding and bot messages, configuring channels and notifications, connecting upstream supplier bot APIs, and managing categories, products, and orders.
+
+**SUPER MAX STORE** ([Telegram bot](https://t.me/SuperMaxStoreBot), [Telegram channel](https://t.me/mmo_ai_free_today), public support `@josverstappen0203` and `@maxverstappen3007`) is the flagship **Tenant #1 / Bot #1** running on the platform.
+
+## Product principles (Core + Plug-in Modules)
+
+- **Bot Core (shared across all bots)**: BotFather token verification and lifecycle management, webhook/runtime orchestration, bilingual storefront support (`vi` / `en`), customizable shop branding and messages, channel/group enforcement and alerts, per-bot Telegram user tracking, and role-based access control (`super_admin` vs. `tenant_owner`).
+- **Plug-in Modules (enabled per bot)**:
+  - **Store (Catalog & Orders)**: Categories, products, VND/USD pricing, customer wallet, order history, and fulfillment templates.
+  - **External Supplier Source Adapter**: Connects third-party supplier bot APIs—starting with `canboso_v2` (e.g., Tổng Kho Gmail: `GET /api/v2/telegram-buyer/products` and `POST /api/v2/telegram-buyer/purchase`)—so resellers can sync supplier catalogs, apply automated markup, and fulfill orders with margin.
+  - Additional non-commerce modules (e.g., Lead/Broadcast, Paid Membership, Support Ticket, Affiliate) are intentionally deferred out of MVP while keeping Core modular.
+- **MVP commercialization scope**: Super Admin provisions and manages tenant accounts manually first; self-serve merchant registration and subscription billing are deferred beyond MVP.
+
+## Current implementation status
+
+| Status | Scope |
+| --- | --- |
+| Implemented (single-bot core) | `/start`, `/menu`, and `/language`, with saved language preferences and a bilingual inline menu. Private chats also have a command menu and a quick keyboard for Products, Support, Wallet, API, and Warranty. Profile shows the current user's Telegram details, and Channel opens the Telegram channel. |
+| Implemented (catalog) | Shop, Products, and `/products` open the bilingual catalog. Customers browse visible categories and products, see VND list prices and descriptions, refresh listings, and return to the previous page. `/admin` lets a configured owner create, rename, reorder, publish, and hide categories from a private chat with database audit entries. |
+| Implemented (Admin Web) | Owner signs in with email and password and manages categories and products in bilingual Next.js (EN/VI), including search, URL query filters, drag-and-drop and inline display order editing, bulk actions, and an offline Telegram-style Unicode emoji picker. |
+| Frontend preview | `Bot & Source` and `Shop & Content` screens under `/dashboard/bot-config` currently persist state in browser `localStorage` pending backend persistence in Milestone 2. |
+| Sample / placeholder screens | Dashboard overview uses a labeled sample order dataset; Telegram Wallet, Purchase History, and API Access are placeholder screens. |
+
+## Platform transformation roadmap
+
+| Milestone | Scope |
+| --- | --- |
+| **Milestone 1 — Multi-Tenant Foundation, Auth & Bot Management** | Switch primary storage to PostgreSQL (NeonDB via `asyncpg`); add `tenants`, `platform_users`, `bots`, and `bot_settings` tables; scope catalog, user preferences, and audit logs by `bot_id`; migrate existing **SUPER MAX STORE** data to Tenant #1 / Bot #1; add DB-backed multi-user auth, Super Admin tenant/user management, Tenant Owner bot CRUD with Telegram `getMe` verification, and Admin Web Bot Switcher. |
+| **Milestone 2 — Bot Config Persistence & A–Z Setup Flow** | Persist `Bot & Source` and `Shop & Content` configurations in the backend database (replacing `localStorage`), encrypt secrets at rest, support banner upload/storage, and add a guided A–Z setup checklist/wizard for new bot owners. |
+| **Milestone 3 — Multi-Bot Telegram Runtime & Dynamic Content** | Remove hardcoded SUPER MAX STORE copy/links/handles from `bot/`; render branding, banners, taglines, support info, channel gates, and API button visibility dynamically from `BotContext` per `bot_id`; support concurrent multi-bot Webhook execution (and local multi-polling dev runner). |
+| **Milestone 4 — External Supplier API Integration (`SupplierAdapter`)** | Build the pluggable `SupplierAdapter` framework starting with `canboso_v2` (`GET /api/v2/telegram-buyer/products`), encrypted supplier API keys, catalog sync, automated markup/rounding calculation, and stock/price updates. |
+| **Milestone 5 — Per-Bot Wallet, Orders & Automated Fulfillment** | Implement per-bot customer wallet and checkout, automated upstream purchase via `POST /api/v2/telegram-buyer/purchase`, completion message delivery using configured bilingual templates, owner order alerts, and foundation for future internal parent-to-child reseller APIs. |
+
+## Constraints and security
+
+- Sell and deliver only digital goods and services the tenant has the right to distribute or transfer.
+- Telegram requires Telegram Stars (`XTR`) for sales of digital goods within bots and Mini Apps where applicable. [Telegram Stars Payments](https://core.telegram.org/bots/payments-stars)
+- Encrypt per-bot `BOT_TOKEN` and external supplier API keys at rest; never commit, log, or return raw secrets in API responses or client storage once persisted in backend.

@@ -1,24 +1,59 @@
-# Supermax Store Telegram Bot
+# TeleBot Studio Platform
 
 [Tiếng Việt](README.vi.md)
 
+This repository is transitioning from the single-bot **SUPER MAX STORE** into a **commercializable, multi-tenant Telegram Bot Platform (SaaS)** where merchants can set up and operate Telegram bots from A to Z via the Admin Portal (BotFather connection, branding & messages, external supplier API sync, and catalog/order management). **SUPER MAX STORE** serves as the flagship **Tenant #1 / Bot #1** on the platform.
+
+## Project documentation
+
+- [AI agent instructions](AGENTS.md)
+- [Project context and roadmap](docs/project-context.md)
+- [Architecture](docs/architecture.md)
+
 ## Local setup
+
+### Quick commands with Make
+
+With GNU Make, Python 3.13, and Node.js 24 installed, run these commands from the repository root. Configure the root `.env` with `BOT_TOKEN` before starting the bot.
+
+| Command | Purpose |
+| --- | --- |
+| `make -f Makefile` | Show available commands |
+| `make -f Makefile setup` | Create `.venv` if needed and install both apps' dependencies |
+| `make -f Makefile bot` | Start Telegram polling in the current terminal |
+| `make -f Makefile api` | Start the Admin API for Admin Web |
+| `make -f Makefile web` | Start Admin Web at `http://127.0.0.1:3000/dashboard` |
+| `make -f Makefile test` | Run Python tests |
+| `make -f Makefile check` | Run Python tests, Ruff, and Admin Web lint |
+| `make -f Makefile build` | Build Admin Web |
+
+Use `-f Makefile` with MinGW Make in a directory with non-ASCII characters. To use port 3001, set `ADMIN_WEB_ORIGIN=http://127.0.0.1:3001` for the API and run `make -f Makefile web PORT=3001`.
+
+### Python backend
 
 Install Python 3.13 and Git. Run these commands from the repository root in PowerShell.
 
 ```powershell
 py -3.13 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -X utf8 -m pip install -e ./apps/platform-backend -r apps/platform-backend/requirements-dev.txt
 .\.venv\Scripts\python.exe -m pre_commit install
 ```
 
 On macOS or Linux, use `python3.13 -m venv .venv` and run the remaining commands with `.venv/bin/python`.
 
-If you haven't created `.env` yet, copy `.env.example` to `.env` and set `BOT_TOKEN` to the token from BotFather. The bot uses SQLite by default and runs Alembic migrations before it starts polling.
+Copy `.env.example` to `.env` at the repository root if needed, set `DATABASE_URL` (PostgreSQL / NeonDB) and `APP_ENCRYPTION_KEY`, and set `BOT_TOKEN` from BotFather. The bot runs the backend's Alembic migrations before it starts polling.
 
 ```powershell
-.\.venv\Scripts\python.exe -m supermax_store
+.\.venv\Scripts\python.exe -m telebot_studio
 ```
+
+### Admin Web
+
+Install Node.js 24 and follow the [Admin Web setup](apps/admin-web/README.md) to configure Admin Portal sign-in and manage bots and catalogs.
+
+## Catalog administration
+
+Set `OWNER_TELEGRAM_ID` in `.env` to your numeric Telegram user ID and restart the bot. In a private chat, send `/admin` and select **Categories**. A new category starts hidden. Publish it when it is ready to appear in the customer catalog. Use `/cancel` to discard a form in progress. Leaving the owner setting blank disables administration.
 
 ## Checks before opening a pull request
 
@@ -26,7 +61,7 @@ Before the first commit, stage the files you plan to commit so `--all-files` can
 
 ```powershell
 .\.venv\Scripts\python.exe -m pre_commit run --all-files
-.\.venv\Scripts\python.exe -m unittest discover -s tests
+.\.venv\Scripts\python.exe -m unittest discover -s apps/platform-backend/tests
 ```
 
 If Ruff reports import or formatting issues, run these commands and review the diff before staging the changes.
@@ -40,6 +75,6 @@ Use Conventional Commits in the format `type(scope): description`. The scope is 
 
 ## GitHub CI
 
-The `CI` workflow runs on pull requests into `main` and on pushes to `main`. It checks each commit in a pull request. When squash merging, write the squash commit message in Conventional Commits format.
+The `CI` workflow runs on pull requests into `main` and on pushes to `main`. It runs backend tests, Admin Web lint and build, and checks each commit in a pull request. When squash merging, write the squash commit message in Conventional Commits format.
 
 After the workflow first runs on GitHub, create a ruleset for `main` that requires pull requests and a passing `Repository checks` status check and blocks force pushes.

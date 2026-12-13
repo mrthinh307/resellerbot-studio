@@ -1,0 +1,88 @@
+# Platform Architecture
+
+The monorepo contains two applications: `apps/platform-backend/` owns Python domain logic, persistence, Alembic migrations, the Telegram adapter, and the FastAPI admin API; `apps/admin-web/` owns the Next.js App Router admin interface.
+
+This document separates the **current single-bot implementation** from the **target multi-tenant platform architecture** being rolled out across Milestones 1–5 (see [Project Context](project-context.md)).
+
+## Current implementation (baseline)
+
+`apps/platform-backend/` uses Python 3.13, `aiogram` with long polling, FastAPI, SQLAlchemy (async), PostgreSQL (NeonDB via `asyncpg`) as the primary database, and Alembic migrations.
+
+```text
+Telegram update → Dispatcher → Router → LanguagePreferences → UserRepository → SQLite
+                                ↳ localized messages, keyboards, and Telegram replies
+```
+
+### Source map
+
+| Path | Responsibility |
+| --- | --- |
+| [Admin Web](../apps/admin-web/) | Bilingual (EN/VI) Next.js Admin Portal with overview sample data, Owner login, Categories/Products CRUD, and `localStorage` Bot Config preview (`Bot & Source`, `Shop & Content`). |
+| [Admin API](../apps/platform-backend/src/telebot_studio/admin_api/) | Authenticates the configured Owner, validates catalog changes, and calls `CatalogRepository`. |
+| [Python entry point](../apps/platform-backend/src/telebot_studio/__main__.py) | Loads `.env` config, opens DB engine and bot session, applies migrations, registers commands, and starts long polling. |
+| [Telegram adapter](../apps/platform-backend/src/telebot_studio/bot/) | Registers onboarding, catalog, menu, and owner-only `/admin` routers and delivers bilingual messages and keyboards. |
+| [Language preferences](../apps/platform-backend/src/telebot_studio/user_language.py) | Defines supported languages (`vi`, `en`) and the language preference interface used by routers. |
+| [Persistence](../apps/platform-backend/src/telebot_studio/db/) | Manages the engine lifecycle, SQLAlchemy models, Alembic runner, user preferences, sessions, and catalog reads/writes. |
+| [Alembic migrations](../apps/platform-backend/migrations/) | Stores schema history (`0001`–`0005`) for user preferences, catalog, audit log, admin web sessions, and multi-tenant tables. |
+| [Backend tests](../apps/platform-backend/tests/) | Exercises simulated Telegram updates, persistence, migrations, Admin API endpoints, and concurrent writes on PostgreSQL/SQLite. |
+
+### Current configuration, bot behavior, and Admin Web
+
+- **Configuration**: `config.py` reads `.env` and environment variables (`BOT_TOKEN`, `DATABASE_URL`, `APP_ENCRYPTION_KEY`, `OWNER_TELEGRAM_ID`, `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH`, `ADMIN_WEB_ORIGIN`; tests optionally use `TEST_DATABASE_URL`). PostgreSQL/NeonDB URLs (`postgres://`, `postgresql://`, `sslmode`, `channel_binding`, `-pooler`) are normalized for `asyncpg`.
+- **Telegram bot**: `/start` and language selection attach the quick keyboard; `/menu` opens the inline menu. `catalog.py` renders visible categories and products in `sort_order`, using integer VND prices and hiding products inside hidden categories. `OWNER_TELEGRAM_ID` enables `/admin` in private chat with in-memory drafts and `CatalogAdminAudit` entries.
+- **Admin Web & API**: Next.js proxies `/api/admin/` to FastAPI. Authentication currently checks a single `ADMIN_EMAIL` / Argon2id `ADMIN_PASSWORD_HASH` from `.env`, issues an HTTP-only cookie (`telebot_admin`, 8h TTL) stored in `admin_web_sessions`, enforces origin checks on writes, and attributes changes to `OWNER_TELEGRAM_ID`. Categories and Products support server-side pagination, status/search filtering, URL query sync, drag-and-drop and inline `sort_order` editing, bulk visibility/delete actions, and an offline `emojibase-data` Telegram-style Unicode emoji picker.
+
+---
+
+## Target multi-tenant platform architecture (Milestones 1–5)
+
+```text
+Super Admin  ──► Platform Console (Tenants & Merchant Accounts)
+Tenant Owner ──► Admin Portal (Bot Switcher + A-Z Setup + Catalog + Orders)
+                      │
+                      ▼
+             FastAPI Backend (RBAC + bot_id Scoping + Secret Encryption)
+            ┌─────────┼──────────────────────────────────┐
+            ▼         ▼                                  ▼
+      Database    Multi-Bot Runtime               Supplier Adapters
+   (bot_id scoped) (Webhook / Multi-polling)      ├─ canboso_v2 (Tổng Kho Gmail)
+    • tenants      • 1 backend serves N bots      ├─ generic_rest (future)
+    • platform_users • dynamic BotContext per ID  └─ internal_bot (future)
+    • bots & bot_settings
+    • catalog, users, wallets, orders (isolated per bot_id)
+```
+
+### 1. Data isolation model
+
+- **Tenants & users**: `tenants` represent customer workspaces (`id`, `slug`, `name`, `status`, `max_bots`). `platform_users` stores DB-backed credentials with roles `super_admin` and `tenant_owner` (`tenant_id` nullable for `super_admin`).
+- **Bots & settings**: `bots` (`id`, `tenant_id`, `name`, `slug`, `bot_token_encrypted`, `telegram_bot_id`, `telegram_username`, `owner_telegram_id`, `status`, `webhook_secret`, `enabled_modules`) and 1-to-1 `bot_settings` hold branding, banner, support contacts, channel/topic enforcement, markup rules, currency mode, notification switches, and bilingual completion templates.
+- **Per-bot scoping**: `catalog_categories`, `catalog_products`, `catalog_admin_audit`, and future store tables (`supplier_sources`, `bot_wallets`, `orders`) carry `bot_id` foreign keys and indexed filters. `user_preferences` uses a composite primary key `(bot_id, telegram_user_id)` so the same Telegram user interacting with multiple platform bots maintains isolated language and account state.
+- **Flagship migration**: Existing single-bot data for **SUPER MAX STORE** is migrated cleanly into **Tenant #1 / Bot #1** (`bot_id = 1`).
+
+### 2. Core + Plug-in Modules separation
+
+- **Core** owns authentication, tenant management, bot lifecycle, `bot_settings`, multi-bot runtime dispatch, and per-bot `user_preferences`.
+- **Modules** are gated via `bots.enabled_modules` (e.g., `["store"]`). The Store module owns catalog management, `supplier_sources`, sync jobs, wallets, and order fulfillment. New non-commerce modules can plug into `BotContext` without altering Core tables.
+
+### 3. Secret encryption at rest
+
+- Sensitive credentials (`bots.bot_token_encrypted`, `supplier_sources.api_key_encrypted`) are encrypted symmetrically using `Fernet` (`cryptography`) keyed by `APP_ENCRYPTION_KEY`.
+- API responses never return raw tokens or supplier keys—only masked indicators (e.g., `123456:AA...xyz`), verification status, and metadata.
+
+### 4. Multi-bot Telegram runtime (Milestone 3)
+
+- **Production**: A single FastAPI application receives Telegram updates at `POST /webhooks/telegram/{bot_id}`, verifying `X-Telegram-Bot-Api-Secret-Token` against the bot's stored `webhook_secret`, and dispatches updates using a shared router graph hydrated with a request-scoped `BotContext`.
+- **Local development**: Supports a multi-polling runner for active bots (or single `bot_id=1` fallback during Milestone 1–2 transition) so local testing requires no public tunnel.
+- **Dynamic rendering**: All Telegram copy, banners, support handles, channel join checks (`getChatMember`), and `/api` button visibility read from `BotContext` (`bot_settings`) instead of hardcoded brand constants.
+
+### 5. Supplier Adapter pattern (Milestones 4–5)
+
+- A common `SupplierAdapter` interface abstracts `list_products()`, `check_balance()`, and `purchase()` behind provider-specific implementations.
+- The first concrete adapter targets `canboso_v2` (e.g., Tổng Kho Gmail: `GET /api/v2/telegram-buyer/products` and `POST /api/v2/telegram-buyer/purchase`).
+- Linked `catalog_products` store `source_id`, `external_product_id`, `source_price_vnd`, `stock_quantity`, and `pricing_mode` (`markup` vs. `manual`), allowing merchants to mix self-stocked and supplier-synced items in one storefront.
+
+### 6. Admin Web multi-tenant flow
+
+- `GET /api/admin/session` returns `{ user, active_bot_id, bots }`.
+- A Sidebar **Bot Switcher** updates the active bot (`PUT /api/admin/session/active-bot` and `X-Bot-Id` request header), scoping Categories, Products, and Bot Config pages to the selected bot.
+- Platform administration screens (`/dashboard/tenants`) are visible and authorized exclusively for `super_admin`.
