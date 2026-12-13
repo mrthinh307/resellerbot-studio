@@ -2,15 +2,16 @@
 
 The monorepo contains two applications: `apps/platform-backend/` owns Python domain logic, persistence, Alembic migrations, the Telegram adapter, and the FastAPI admin API; `apps/admin-web/` owns the Next.js App Router admin interface.
 
-This document separates the **current single-bot implementation** from the **target multi-tenant platform architecture** being rolled out across Milestones 1–5 (see [Project Context](project-context.md)).
+This document covers the **implemented platform baseline (Milestones 1–3)** and the **target multi-tenant platform architecture** across Milestones 1–5 (see [Project Context](project-context.md)).
 
-## Current implementation (baseline)
+## Current implementation (Milestones 1–3)
 
-`apps/platform-backend/` uses Python 3.13, `aiogram` with long polling, FastAPI, SQLAlchemy (async), PostgreSQL (NeonDB via `asyncpg`) as the primary database, and Alembic migrations.
+`apps/platform-backend/` uses Python 3.13, `aiogram` with multi-bot webhooks and `MultiPollingRunner`, FastAPI, SQLAlchemy (async), PostgreSQL (NeonDB via `asyncpg`) as the primary database, and Alembic migrations.
 
 ```text
-Telegram update → Dispatcher → Router → LanguagePreferences → UserRepository → SQLite
-                                ↳ localized messages, keyboards, and Telegram replies
+Telegram update (Webhook / MultiPollingRunner)
+  → BotRuntimeManager → Dispatcher → BotContextMiddleware & ChannelGateMiddleware
+  → Routers (per-bot BotContext, UserRepository, CatalogRepository) → PostgreSQL / SQLite
 ```
 
 ### Source map
@@ -18,9 +19,9 @@ Telegram update → Dispatcher → Router → LanguagePreferences → UserReposi
 | Path | Responsibility |
 | --- | --- |
 | [Admin Web](../apps/admin-web/) | Bilingual (EN/VI) Next.js Admin Portal with overview sample data, Owner/Super Admin login, Tenants & Bots management, Bot Switcher, Categories/Products CRUD, DB-backed Bot Config (`Bot & Source`, `Shop & Content`, compressed banner upload, encrypted `supplier_sources`), and guided A–Z Setup (`/dashboard/setup`). |
-| [Admin API](../apps/platform-backend/src/telebot_studio/admin_api/) | Authenticates `platform_users` (Argon2id + `admin_web_sessions`), enforces tenant/`bot_id` isolation, masks `Fernet`-encrypted secrets, and calls `PlatformRepository`, `BotConfigRepository`, and `CatalogRepository`. |
-| [Python entry point](../apps/platform-backend/src/telebot_studio/__main__.py) | Loads `.env` config, opens DB engine and bot session, applies migrations, registers commands, and starts long polling. |
-| [Telegram adapter](../apps/platform-backend/src/telebot_studio/bot/) | Registers onboarding, catalog, menu, and owner-only `/admin` routers and delivers bilingual messages and keyboards. |
+| [Admin API](../apps/platform-backend/src/telebot_studio/admin_api/) | Authenticates `platform_users` (Argon2id + `admin_web_sessions`), enforces tenant/`bot_id` isolation, masks `Fernet`-encrypted secrets, calls `PlatformRepository`, `BotConfigRepository`, and `CatalogRepository`, serves `POST /webhooks/telegram/{bot_id}`, and exposes `POST /api/admin/bots/{bot_id}/runtime/sync`. |
+| [Python entry point](../apps/platform-backend/src/telebot_studio/__main__.py) | Loads DB and encryption config, applies migrations, and starts `MultiPollingRunner` for active DB bots (supporting `--bot-id`, `--reconcile-interval`, and `--legacy-env`). |
+| [Telegram adapter](../apps/platform-backend/src/telebot_studio/bot/) | Loads per-bot `BotContext`, enforces `ChannelGateMiddleware`, manages `BotRuntimeManager` and `MultiPollingRunner`, registers dynamic per-bot commands, and delivers bilingual messages and keyboards. |
 | [Language preferences](../apps/platform-backend/src/telebot_studio/user_language.py) | Defines supported languages (`vi`, `en`) and the language preference interface used by routers. |
 | [Persistence](../apps/platform-backend/src/telebot_studio/db/) | Manages the engine lifecycle, SQLAlchemy models, Alembic runner, user preferences, sessions, and catalog reads/writes. |
 | [Alembic migrations](../apps/platform-backend/migrations/) | Stores schema history (`0001`–`0006`) for user preferences, catalog, audit log, admin web sessions, multi-tenant tables, and `supplier_sources`. |
@@ -28,9 +29,9 @@ Telegram update → Dispatcher → Router → LanguagePreferences → UserReposi
 
 ### Current configuration, bot behavior, and Admin Web
 
-- **Configuration**: `config.py` reads `.env` and environment variables (`BOT_TOKEN`, `DATABASE_URL`, `APP_ENCRYPTION_KEY`, `OWNER_TELEGRAM_ID`, `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH`, `ADMIN_WEB_ORIGIN`; tests optionally use `TEST_DATABASE_URL`). PostgreSQL/NeonDB URLs (`postgres://`, `postgresql://`, `sslmode`, `channel_binding`, `-pooler`) are normalized for `asyncpg`.
-- **Telegram bot**: `/start` and language selection attach the quick keyboard; `/menu` opens the inline menu. `catalog.py` renders visible categories and products in `sort_order`, using integer VND prices and hiding products inside hidden categories. `OWNER_TELEGRAM_ID` enables `/admin` in private chat with in-memory drafts and `CatalogAdminAudit` entries.
-- **Admin Web & API**: Next.js proxies `/api/admin/` to FastAPI. `ADMIN_EMAIL` and Argon2id `ADMIN_PASSWORD_HASH` bootstrap the initial `super_admin` record; day-to-day login validates database-backed `platform_users` credentials (with bounded per-IP/email rate limiting) and issues per-user HTTP-only sessions in `admin_web_sessions` (`telebot_admin`, 8h TTL). Roles and tenant ownership guard screens and endpoints, writes enforce origin checks, and audit rows attribute changes to `actor_user_id` and `bot_id`. Bots persist `bot_settings` (`GET`/`PUT`/`reset`), encrypted `supplier_sources`, Canvas-compressed and server-validated (JPEG/PNG/WebP magic bytes, ≤ 500 KB) `banner_data_url`, live Telegram `getMe` verification with CAS `bot_token_changed` protection, and atomic `/activate` gating from `/dashboard/setup` with zero secrets stored in browser `localStorage`. Categories and Products support server-side pagination, status/search filtering, URL query sync, drag-and-drop and inline `sort_order` editing, bulk visibility/delete actions, and an offline `emojibase-data` Telegram-style Unicode emoji picker.
+- **Configuration**: `config.py` reads `.env` and environment variables (`DATABASE_URL`, `APP_ENCRYPTION_KEY`, `TELEGRAM_WEBHOOK_BASE_URL`, `BOT_RECONCILE_INTERVAL_SECONDS`, `BOT_TOKEN`, `OWNER_TELEGRAM_ID`, `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH`, `ADMIN_WEB_ORIGIN`; tests optionally use `TEST_DATABASE_URL`). PostgreSQL/NeonDB URLs (`postgres://`, `postgresql://`, `sslmode`, `channel_binding`, `-pooler`) are normalized for `asyncpg`.
+- **Telegram multi-bot runtime**: `BotRuntimeManager` shares one `Dispatcher` across active bots (`BotContextMiddleware` resolves `bot_id`, loads `BotContext` from `DatabaseBotContextLoader`, and binds per-bot `UserRepository` / `CatalogRepository`; `ChannelGateMiddleware` checks channel membership via `getChatMember`). `/start` and language selection attach the dynamic quick keyboard (toggling `/api` via `show_api_key_button` and store entries via `enabled_modules`); `/menu` opens the inline menu; `catalog.py` renders visible categories and products per `bot_id` in `sort_order`. Per-bot `owner_telegram_id` enables `/admin` in private chat with `CatalogAdminAudit` entries. `python -m telebot_studio` runs `MultiPollingRunner` to reconcile active DB bots every `BOT_RECONCILE_INTERVAL_SECONDS` (default `15.0`, minimum `3.0`), while `--legacy-env` preserves `.env` `BOT_TOKEN` polling for `bot_id=1`.
+- **Admin Web & API**: Next.js proxies `/api/admin/` to FastAPI. `ADMIN_EMAIL` and Argon2id `ADMIN_PASSWORD_HASH` bootstrap the initial `super_admin` record; day-to-day login validates database-backed `platform_users` credentials (with bounded per-IP/email rate limiting) and issues per-user HTTP-only sessions in `admin_web_sessions` (`telebot_admin`, 8h TTL). Roles and tenant ownership guard screens and endpoints, writes enforce origin checks (bypassed only for `/webhooks/telegram/{bot_id}` which verifies `X-Telegram-Bot-Api-Secret-Token` via `hmac.compare_digest`), and audit rows attribute changes to `actor_user_id` and `bot_id`. Bots persist `bot_settings` (`GET`/`PUT`/`reset`), encrypted `supplier_sources`, Canvas-compressed and server-validated (JPEG/PNG/WebP magic bytes, ≤ 500 KB) `banner_data_url`, live Telegram `getMe` verification with CAS `bot_token_changed` protection, atomic `/activate` (generating `webhook_secret` if missing and performing best-effort runtime sync when `TELEGRAM_WEBHOOK_BASE_URL` is configured), and explicit `POST /api/admin/bots/{bot_id}/runtime/sync` from `/dashboard/setup` with zero secrets stored in browser `localStorage`. Categories and Products support server-side pagination, status/search filtering, URL query sync, drag-and-drop and inline `sort_order` editing, bulk visibility/delete actions, and an offline `emojibase-data` Telegram-style Unicode emoji picker.
 
 ---
 
@@ -69,10 +70,10 @@ Tenant Owner ──► Admin Portal (Bot Switcher + A-Z Setup + Catalog + Orders
 - Sensitive credentials (`bots.bot_token_encrypted`, `supplier_sources.api_key_encrypted`) are encrypted symmetrically using `Fernet` (`cryptography`) keyed by `APP_ENCRYPTION_KEY`.
 - API responses never return raw tokens or supplier keys—only masked indicators (e.g., `123456:AA...xyz`), verification status, and metadata.
 
-### 4. Multi-bot Telegram runtime (Milestone 3)
+### 4. Multi-bot Telegram runtime (Milestone 3 — Done)
 
-- **Production**: A single FastAPI application receives Telegram updates at `POST /webhooks/telegram/{bot_id}`, verifying `X-Telegram-Bot-Api-Secret-Token` against the bot's stored `webhook_secret`, and dispatches updates using a shared router graph hydrated with a request-scoped `BotContext`.
-- **Local development**: Supports a multi-polling runner for active bots (or single `bot_id=1` fallback during Milestone 1–2 transition) so local testing requires no public tunnel.
+- **Production**: A single FastAPI application receives Telegram updates at `POST /webhooks/telegram/{bot_id}`, verifying `X-Telegram-Bot-Api-Secret-Token` against the bot's stored `webhook_secret`, and dispatches updates using a shared `Dispatcher` hydrated with a request-scoped `BotContext`. `POST /api/admin/bots/{bot_id}/runtime/sync` registers per-bot chat commands and configures or deletes Telegram webhooks when `TELEGRAM_WEBHOOK_BASE_URL` is set.
+- **Local development**: `python -m telebot_studio` runs `MultiPollingRunner` for all active bots in PostgreSQL/SQLite (with optional `--bot-id`, `--reconcile-interval`, and `--legacy-env`) so local testing requires no public tunnel.
 - **Dynamic rendering**: All Telegram copy, banners, support handles, channel join checks (`getChatMember`), and `/api` button visibility read from `BotContext` (`bot_settings`) instead of hardcoded brand constants.
 
 ### 5. Supplier Adapter pattern (Milestones 4–5)
