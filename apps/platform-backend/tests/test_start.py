@@ -5,9 +5,12 @@ from aiogram import Bot
 from aiogram.methods import SendMessage
 from aiogram.types import ReplyKeyboardMarkup
 
+from telebot_studio.bot.context import BotContext
 from telebot_studio.bot.dispatcher import create_dispatcher
 from telebot_studio.bot.localization import main_menu_text
 from telebot_studio.db.catalog import CatalogRepository
+
+TEST_CONTEXT = BotContext(shop_name="Alpha Store", tagline="Instant digital delivery")
 
 
 class MemoryUsers:
@@ -26,7 +29,7 @@ class StartTests(IsolatedAsyncioTestCase):
         method = request.await_args.args[0]
         self.assertIsInstance(method, SendMessage)
         self.assertEqual(method.chat_id, 42)
-        self.assertEqual(method.text, main_menu_text("vi"))
+        self.assertEqual(method.text, main_menu_text("vi", TEST_CONTEXT))
         self.assertIsInstance(method.reply_markup, ReplyKeyboardMarkup)
 
     async def test_start_does_not_reply_in_group(self) -> None:
@@ -46,7 +49,9 @@ class StartTests(IsolatedAsyncioTestCase):
                 "entities": [{"offset": 0, "length": 6, "type": "bot_command"}],
             },
         }
-        dispatcher = create_dispatcher(MemoryUsers(), AsyncMock(spec=CatalogRepository))
+        dispatcher = create_dispatcher(
+            MemoryUsers(), AsyncMock(spec=CatalogRepository), bot_context=TEST_CONTEXT
+        )
         async with Bot("123:test") as bot:
             with patch.object(Bot, "__call__", new_callable=AsyncMock) as request:
                 await dispatcher.feed_raw_update(bot, update)

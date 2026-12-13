@@ -31,3 +31,37 @@ class CommandMenuTests(IsolatedAsyncioTestCase):
         self.assertEqual(registrations[None].commands, registrations["en"].commands)
         self.assertIsInstance(requests[-1], SetChatMenuButton)
         self.assertEqual(requests[-1].menu_button.type, "commands")
+
+    async def test_excludes_api_command_when_api_button_disabled(self) -> None:
+        async with Bot("123:test") as bot:
+            with patch.object(Bot, "__call__", new_callable=AsyncMock) as telegram:
+                await register_chat_menu(bot, show_api_key_button=False)
+
+        registrations = [
+            call.args[0]
+            for call in telegram.await_args_list
+            if isinstance(call.args[0], SetMyCommands)
+        ]
+        self.assertEqual(len(registrations), 3)
+        for request in registrations:
+            self.assertEqual(
+                [command.command for command in request.commands],
+                ["start", "menu", "products", "wallet", "support", "warranty", "language"],
+            )
+
+    async def test_excludes_store_commands_when_store_disabled(self) -> None:
+        async with Bot("123:test") as bot:
+            with patch.object(Bot, "__call__", new_callable=AsyncMock) as telegram:
+                await register_chat_menu(bot, show_api_key_button=True, store_enabled=False)
+
+        registrations = [
+            call.args[0]
+            for call in telegram.await_args_list
+            if isinstance(call.args[0], SetMyCommands)
+        ]
+        self.assertEqual(len(registrations), 3)
+        for request in registrations:
+            self.assertEqual(
+                [command.command for command in request.commands],
+                ["start", "menu", "support", "api", "warranty", "language"],
+            )

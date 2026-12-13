@@ -9,6 +9,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, ForceReply, Message
 from sqlalchemy.exc import SQLAlchemyError
 
+from telebot_studio.bot.context import BotContext
 from telebot_studio.bot.keyboards import (
     AdminAction,
     AdminButton,
@@ -277,12 +278,22 @@ async def _invalid_button(callback: CallbackQuery, users: LanguagePreferences) -
     await callback.answer(ADMIN_TEXT[language]["expired"], show_alert=True)
 
 
-def create_admin_router(owner_telegram_id: int) -> Router:
-    router = Router(name="admin")
-    router.message.filter(F.chat.type == ChatType.PRIVATE, F.from_user.id == owner_telegram_id)
-    router.callback_query.filter(
-        F.message.chat.type == ChatType.PRIVATE, F.from_user.id == owner_telegram_id
+async def _is_store_owner(
+    event: Message | CallbackQuery, bot_context: BotContext | None = None
+) -> bool:
+    return (
+        bot_context is not None
+        and bot_context.owner_telegram_id is not None
+        and event.from_user is not None
+        and event.from_user.id == bot_context.owner_telegram_id
+        and bot_context.has_module("store")
     )
+
+
+def create_admin_router() -> Router:
+    router = Router(name="admin")
+    router.message.filter(F.chat.type == ChatType.PRIVATE, _is_store_owner)
+    router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE, _is_store_owner)
     router.message.register(_show_home, Command("admin"))
     router.message.register(_cancel, Command("cancel"), _has_draft)
     router.message.register(_collect, _is_prompt_reply)

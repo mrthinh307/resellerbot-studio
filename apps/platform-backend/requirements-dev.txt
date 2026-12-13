@@ -1,5 +1,5 @@
 -r requirements.txt
-httpx2==2.18.1
+httpx==0.29.0
 
 pre-commit==4.7.0
 # Keep these versions in sync with the corresponding hook revisions.

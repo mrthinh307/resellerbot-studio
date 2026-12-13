@@ -1,24 +1,4 @@
-CHANNEL_USERNAME = "mmo_ai_free_today"
-ADMIN_USERNAMES = ("josverstappen0203", "maxverstappen3007")
-
-LANGUAGE_PROMPT = (
-    "⚡ Telegram Digital Store\n"
-    "🤖 Tài khoản AI • Công cụ MMO • Sản phẩm số\n"
-    "🧰 AI Accounts • MMO Tools • Digital Products\n"
-    f"📣 Telegram Channel: @{CHANNEL_USERNAME}\n"
-    f"👑 Admins: @{ADMIN_USERNAMES[0]} • @{ADMIN_USERNAMES[1]}\n\n"
-    "🌍 Chọn ngôn ngữ / Select your language"
-)
-
-MENU_TEXT = {
-    "vi": (
-        "⚡ Chào mừng đến với Telegram Digital Store!\n\n"
-        "🛒 Tài khoản AI • Công cụ MMO • Sản phẩm số"
-    ),
-    "en": (
-        "⚡ Welcome to Telegram Digital Store!\n\n🛒 AI Accounts • MMO Tools • Digital Products"
-    ),
-}
+from telebot_studio.bot.context import BotContext
 
 INLINE_MENU_PROMPT = {
     "vi": "📌 Vui lòng chọn menu:",
@@ -149,16 +129,111 @@ INVALID_LANGUAGE = {
 }
 
 
-def language_prompt() -> str:
-    return LANGUAGE_PROMPT
+API_DISABLED_TEXT = {
+    "vi": "Tính năng liên kết API hiện đang tắt cho cửa hàng này.",
+    "en": "API access is currently disabled for this store.",
+}
+
+STORE_DISABLED_TEXT = {
+    "vi": "Mô-đun cửa hàng hiện đang tắt cho bot này.",
+    "en": "The store module is currently disabled for this bot.",
+}
+
+CHANNEL_GATE_TEXT = {
+    "vi": {
+        "prompt": "📣 Vui lòng tham gia kênh {channel} để sử dụng {shop}.",
+        "join_button": "📣 Tham gia kênh",
+        "check_button": "✅ Tôi đã tham gia",
+        "still_not_joined": "Bạn chưa tham gia kênh. Vui lòng tham gia trước khi kiểm tra lại.",
+        "verified": "✅ Đã xác nhận tham gia kênh!",
+    },
+    "en": {
+        "prompt": "📣 Please join {channel} to use {shop}.",
+        "join_button": "📣 Join Channel",
+        "check_button": "✅ I've joined",
+        "still_not_joined": "You haven't joined the channel yet. Please join first, then try again.",
+        "verified": "✅ Channel membership verified!",
+    },
+}
 
 
-def main_menu_text(language: str) -> str:
-    return MENU_TEXT[language]
+def language_prompt(ctx: BotContext) -> str:
+    lines = [f"⚡ {ctx.display_name}"]
+    tagline = ctx.tagline.strip()
+    if tagline:
+        lines.append(tagline)
+    channel_label = ctx.channel_display_label
+    if channel_label:
+        lines.append(f"📣 Channel: {channel_label}")
+    handles = ctx.telegram_support_handles
+    if handles:
+        formatted = " • ".join(f"@{handle}" for handle in handles)
+        lines.append(f"👑 Support: {formatted}")
+    zalo_phone = ctx.zalo_support_phone
+    if zalo_phone:
+        lines.append(f"📱 Zalo: {zalo_phone}")
+    return "\n".join(lines) + "\n\n🌍 Chọn ngôn ngữ / Select your language"
 
 
-def inline_menu_text(language: str) -> str:
-    return f"{main_menu_text(language)}\n\n{INLINE_MENU_PROMPT[language]}"
+def main_menu_text(language: str, ctx: BotContext) -> str:
+    name = ctx.display_name
+    if language == "vi":
+        greeting = f"⚡ Chào mừng đến với {name}!"
+    else:
+        greeting = f"⚡ Welcome to {name}!"
+    tagline = ctx.tagline.strip()
+    return f"{greeting}\n\n{tagline}" if tagline else greeting
+
+
+def inline_menu_text(language: str, ctx: BotContext) -> str:
+    return f"{main_menu_text(language, ctx)}\n\n{INLINE_MENU_PROMPT[language]}"
+
+
+def support_page_text(language: str, ctx: BotContext, destination: str) -> str:
+    custom = ctx.custom_support_message.strip()
+    if custom:
+        body = custom
+    elif ctx.telegram_support_handles or ctx.zalo_support_phone:
+        if destination == "warranty":
+            body = (
+                "Chọn kênh hỗ trợ bên dưới để hỏi về bảo hành."
+                if language == "vi"
+                else "Choose a support channel below for help with a warranty."
+            )
+        else:
+            body = (
+                "Chọn kênh hỗ trợ bên dưới để nhắn tin với cửa hàng."
+                if language == "vi"
+                else "Choose a support channel below to contact the shop."
+            )
+    else:
+        body = (
+            "Thông tin hỗ trợ chưa được cấu hình."
+            if language == "vi"
+            else "Support contacts are not configured yet."
+        )
+
+    zalo_phone = ctx.zalo_support_phone
+    if zalo_phone and zalo_phone not in body:
+        body = f"{body}\n\n📱 Zalo: {zalo_phone}"
+    return body
+
+
+def channel_gate_text(language: str | None, ctx: BotContext) -> str:
+    channel_label = ctx.channel_display_label or (
+        str(ctx.channel_gate_target) if ctx.channel_gate_target is not None else ""
+    )
+    if language in ("vi", "en"):
+        return CHANNEL_GATE_TEXT[language]["prompt"].format(
+            channel=channel_label, shop=ctx.display_name
+        )
+    vi_prompt = CHANNEL_GATE_TEXT["vi"]["prompt"].format(
+        channel=channel_label, shop=ctx.display_name
+    )
+    en_prompt = CHANNEL_GATE_TEXT["en"]["prompt"].format(
+        channel=channel_label, shop=ctx.display_name
+    )
+    return f"{vi_prompt}\n{en_prompt}"
 
 
 def invalid_language_text(language: str) -> str:

@@ -13,6 +13,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from telebot_studio import config
+from telebot_studio.bot.context import BotContext
 from telebot_studio.bot.dispatcher import create_dispatcher
 from telebot_studio.db.catalog import CatalogRepository
 from telebot_studio.db.engine import database_engine
@@ -51,8 +52,14 @@ class AdminFlowTests(IsolatedAsyncioTestCase):
         self.telegram.side_effect = self.telegram_response
         self.message_id = 100
 
-    def make_dispatcher(self, owner: int | None):
-        return create_dispatcher(self.users, self.catalog, owner_telegram_id=owner)
+    def make_dispatcher(self, owner: int | None, *, enabled_modules: tuple[str, ...] = ("store",)):
+        return create_dispatcher(
+            self.users,
+            self.catalog,
+            bot_context=BotContext(
+                bot_id=1, owner_telegram_id=owner, enabled_modules=enabled_modules
+            ),
+        )
 
     async def test_owner_access_uses_numeric_id_and_private_chat(self) -> None:
         self.users.get_language.return_value = None
@@ -65,7 +72,10 @@ class AdminFlowTests(IsolatedAsyncioTestCase):
         self.assertEqual(await self.press(data, chat_type="group"), None)
         self.dispatcher = self.make_dispatcher(None)
         self.assertEqual(await self.send("/admin"), None)
+        self.dispatcher = self.make_dispatcher(OWNER, enabled_modules=())
+        self.assertEqual(await self.send("/admin"), None)
         self.users.get_language.return_value = "en"
+        self.dispatcher = self.make_dispatcher(OWNER)
         self.assertIsInstance(await self.send("/products"), SendMessage)
 
     async def test_create_requires_current_prompt_and_confirm_saves_once(self) -> None:

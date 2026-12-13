@@ -1,6 +1,8 @@
+import math
 import os
 import ssl
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from sqlalchemy.engine import URL, make_url
@@ -108,3 +110,43 @@ def load_database_url() -> URL:
         return url
     normalized, _ = normalize_database_url_obj(url)
     return normalized
+
+
+def load_webhook_base_url() -> str | None:
+    load_environment()
+    raw = os.getenv("TELEGRAM_WEBHOOK_BASE_URL", "").strip()
+    if not raw:
+        return None
+    normalized = raw.rstrip("/")
+    try:
+        parts = urlsplit(normalized)
+        valid = (
+            parts.scheme == "https"
+            and bool(parts.netloc)
+            and bool(parts.hostname)
+            and "?" not in normalized
+            and "#" not in normalized
+            and not any((parts.username, parts.password, parts.query, parts.fragment))
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise SystemExit(
+            "TELEGRAM_WEBHOOK_BASE_URL must be a valid HTTPS URL without credentials, "
+            "query, or fragment."
+        )
+    return f"https://{parts.netloc}{parts.path}"
+
+
+def load_polling_reconcile_interval() -> float:
+    load_environment()
+    raw = os.getenv("BOT_RECONCILE_INTERVAL_SECONDS", "").strip()
+    if not raw:
+        return 15.0
+    try:
+        interval = float(raw)
+    except ValueError:
+        raise SystemExit("BOT_RECONCILE_INTERVAL_SECONDS must be a finite number >= 3.0.") from None
+    if not math.isfinite(interval) or interval < 3.0:
+        raise SystemExit("BOT_RECONCILE_INTERVAL_SECONDS must be a finite number >= 3.0.")
+    return interval

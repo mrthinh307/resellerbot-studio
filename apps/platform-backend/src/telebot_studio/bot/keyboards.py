@@ -9,11 +9,11 @@ from aiogram.types import (
 )
 from pydantic import Field
 
+from telebot_studio.bot.context import BotContext
 from telebot_studio.bot.localization import (
     ADMIN_TEXT,
-    ADMIN_USERNAMES,
     CATALOG_TEXT,
-    CHANNEL_USERNAME,
+    CHANNEL_GATE_TEXT,
     MENU_LABELS,
     QUICK_MENU_LABELS,
     QUICK_MENU_PLACEHOLDER,
@@ -219,13 +219,25 @@ def _short_label(name: str, limit: int) -> str:
     return name if len(name) <= limit else f"{name[: limit - 1].rstrip()}…"
 
 
-def quick_menu_keyboard(language: str) -> ReplyKeyboardMarkup:
+def quick_menu_keyboard(
+    language: str, *, show_api_key_button: bool = True, store_enabled: bool = True
+) -> ReplyKeyboardMarkup:
     labels = QUICK_MENU_LABELS[language]
+    hidden: set[str] = set()
+    if not show_api_key_button:
+        hidden.add("api")
+    if not store_enabled:
+        hidden.update({"shop", "wallet"})
+    keyboard = [
+        [
+            KeyboardButton(text=labels[destination])
+            for destination in row
+            if destination not in hidden
+        ]
+        for row in QUICK_MENU_ROWS
+    ]
     return ReplyKeyboardMarkup(
-        keyboard=[
-            [KeyboardButton(text=labels[destination]) for destination in row]
-            for row in QUICK_MENU_ROWS
-        ],
+        keyboard=[row for row in keyboard if row],
         resize_keyboard=True,
         is_persistent=True,
         input_field_placeholder=QUICK_MENU_PLACEHOLDER[language],
@@ -244,41 +256,61 @@ def language_keyboard(back_language: str | None = None) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def main_menu_keyboard(language: str) -> InlineKeyboardMarkup:
+def main_menu_keyboard(language: str, ctx: BotContext) -> InlineKeyboardMarkup:
     labels = MENU_LABELS[language]
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text=labels["shop"], callback_data="menu:shop")],
-            [
-                InlineKeyboardButton(text=labels["profile"], callback_data="menu:profile"),
-                InlineKeyboardButton(text=labels["wallet"], callback_data="menu:wallet"),
-            ],
-            [
-                InlineKeyboardButton(text=labels["orders"], callback_data="menu:orders"),
-                InlineKeyboardButton(text=labels["warranty"], callback_data="menu:warranty"),
-            ],
-            [
-                InlineKeyboardButton(text=labels["support"], callback_data="menu:support"),
-                InlineKeyboardButton(text=labels["api"], callback_data="menu:api"),
-            ],
-            [
-                InlineKeyboardButton(text=labels["language"], callback_data="menu:language"),
-                InlineKeyboardButton(
-                    text=labels["channel"], url=f"https://t.me/{CHANNEL_USERNAME}"
-                ),
-            ],
-        ]
-    )
+    store_enabled = ctx.has_module("store")
+    rows: list[list[InlineKeyboardButton]] = []
+    if store_enabled:
+        rows.append([InlineKeyboardButton(text=labels["shop"], callback_data="menu:shop")])
+    row2 = [InlineKeyboardButton(text=labels["profile"], callback_data="menu:profile")]
+    if store_enabled:
+        row2.append(InlineKeyboardButton(text=labels["wallet"], callback_data="menu:wallet"))
+    rows.append(row2)
+    row3 = []
+    if store_enabled:
+        row3.append(InlineKeyboardButton(text=labels["orders"], callback_data="menu:orders"))
+    row3.append(InlineKeyboardButton(text=labels["warranty"], callback_data="menu:warranty"))
+    rows.append(row3)
+    row4 = [InlineKeyboardButton(text=labels["support"], callback_data="menu:support")]
+    if ctx.show_api_key_button:
+        row4.append(InlineKeyboardButton(text=labels["api"], callback_data="menu:api"))
+    rows.append(row4)
+    row5 = [InlineKeyboardButton(text=labels["language"], callback_data="menu:language")]
+    if ctx.channel_url:
+        row5.append(InlineKeyboardButton(text=labels["channel"], url=ctx.channel_url))
+    rows.append(row5)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def menu_page_keyboard(language: str, destination: str) -> InlineKeyboardMarkup:
-    rows = []
+def menu_page_keyboard(language: str, destination: str, ctx: BotContext) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
     if destination in {"support", "warranty"}:
-        rows.extend(
-            [InlineKeyboardButton(text=f"💬 @{username}", url=f"https://t.me/{username}")]
-            for username in ADMIN_USERNAMES
-        )
+        for handle in ctx.telegram_support_handles:
+            rows.append([InlineKeyboardButton(text=f"💬 @{handle}", url=f"https://t.me/{handle}")])
+        zalo_phone = ctx.zalo_support_phone
+        if zalo_phone:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text=f"📱 Zalo {zalo_phone}", url=f"https://zalo.me/{zalo_phone}"
+                    )
+                ]
+            )
     rows.append([back_button(language)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def channel_gate_keyboard(language: str | None, ctx: BotContext) -> InlineKeyboardMarkup:
+    if language in ("vi", "en"):
+        join_label = CHANNEL_GATE_TEXT[language]["join_button"]
+        check_label = CHANNEL_GATE_TEXT[language]["check_button"]
+    else:
+        join_label = "📣 Tham gia kênh / Join Channel"
+        check_label = "✅ Tôi đã tham gia / I've joined"
+    rows: list[list[InlineKeyboardButton]] = []
+    if ctx.channel_url:
+        rows.append([InlineKeyboardButton(text=join_label, url=ctx.channel_url)])
+    rows.append([InlineKeyboardButton(text=check_label, callback_data="gate:check")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
