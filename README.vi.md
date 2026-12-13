@@ -1,24 +1,59 @@
-# Supermax Store Telegram Bot
+# Nền tảng TeleBot Studio
 
 [English](README.md)
 
+Dự án đang được chuyển đổi từ bot bán hàng đơn lẻ **SUPER MAX STORE** thành **nền tảng tạo & vận hành Telegram Bot có thể thương mại hóa (SaaS)**, cho phép người dùng vào Admin Portal tự thiết lập bot từ A–Z (kết nối BotFather, tùy biến thông tin & nội dung bot, đấu nối API bot nguồn bên ngoài, quản lý danh mục, sản phẩm và đơn hàng). **SUPER MAX STORE** đóng vai trò là **Tenant #1 / Bot #1** vận hành trên nền tảng.
+
+## Tài liệu dự án
+
+- [Hướng dẫn cho AI agents](AGENTS.md)
+- [Bối cảnh và lộ trình](docs/project-context.md)
+- [Kiến trúc hệ thống](docs/architecture.md)
+
 ## Cài đặt local
+
+### Chạy nhanh bằng Make
+
+Cài GNU Make, Python 3.13 và Node.js 24 rồi chạy các lệnh sau từ gốc repo. Trước khi chạy bot, điền `BOT_TOKEN` vào file `.env` ở gốc repo.
+
+| Lệnh | Tác dụng |
+| --- | --- |
+| `make -f Makefile` | Hiện danh sách lệnh |
+| `make -f Makefile setup` | Tạo `.venv` nếu cần và cài dependencies cho cả hai ứng dụng |
+| `make -f Makefile bot` | Chạy bot Telegram trong terminal hiện tại |
+| `make -f Makefile api` | Chạy API quản trị cho Admin Web |
+| `make -f Makefile web` | Mở Admin Web tại `http://127.0.0.1:3000/dashboard` |
+| `make -f Makefile test` | Chạy kiểm thử Python |
+| `make -f Makefile check` | Chạy kiểm thử Python, Ruff và lint frontend |
+| `make -f Makefile build` | Build Admin Web |
+
+Dùng `-f Makefile` khi chạy MinGW Make trong thư mục có ký tự tiếng Việt. Để dùng cổng 3001, đặt `ADMIN_WEB_ORIGIN=http://127.0.0.1:3001` cho API rồi chạy `make -f Makefile web PORT=3001`.
+
+### Backend Python
 
 Cài Python 3.13 và Git. Chạy các lệnh sau từ thư mục gốc của repo trong PowerShell.
 
 ```powershell
 py -3.13 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -X utf8 -m pip install -e ./apps/platform-backend -r apps/platform-backend/requirements-dev.txt
 .\.venv\Scripts\python.exe -m pre_commit install
 ```
 
 Trên macOS hoặc Linux, dùng `python3.13 -m venv .venv` và chạy các lệnh tiếp theo bằng `.venv/bin/python`.
 
-Nếu chưa có `.env`, sao chép `.env.example` thành `.env` rồi điền `BOT_TOKEN` từ BotFather. Bot mặc định dùng SQLite và chạy migration Alembic trước khi bắt đầu polling.
+Nếu chưa có `.env`, sao chép `.env.example` thành `.env` ở gốc repo rồi điền `DATABASE_URL` (PostgreSQL / NeonDB), `APP_ENCRYPTION_KEY` và `BOT_TOKEN` từ BotFather. Bot áp dụng migration Alembic của backend trước khi bắt đầu polling.
 
 ```powershell
-.\.venv\Scripts\python.exe -m supermax_store
+.\.venv\Scripts\python.exe -m telebot_studio
 ```
+
+### Admin Web
+
+Cài Node.js 24 và làm theo [hướng dẫn Admin Web](apps/admin-web/README.md) để thiết lập đăng nhập Admin Portal và quản lý bot, danh mục.
+
+## Quản lý danh mục
+
+Điền ID người dùng Telegram dạng số của bạn vào `OWNER_TELEGRAM_ID` trong `.env` rồi khởi động lại bot. Trong chat riêng với bot, gửi `/admin` và chọn **Danh mục**. Danh mục mới mặc định ẩn. Bấm **Công khai** khi đã sẵn sàng hiển thị cho khách. Dùng `/cancel` để hủy biểu mẫu đang nhập. Để trống cấu hình Owner nếu cần tắt quyền quản trị.
 
 ## Kiểm tra trước khi mở pull request
 
@@ -26,7 +61,7 @@ Trước commit đầu tiên, hãy stage các file dự định commit để `--
 
 ```powershell
 .\.venv\Scripts\python.exe -m pre_commit run --all-files
-.\.venv\Scripts\python.exe -m unittest discover -s tests
+.\.venv\Scripts\python.exe -m unittest discover -s apps/platform-backend/tests
 ```
 
 Nếu Ruff báo lỗi import hoặc định dạng, chạy các lệnh sau rồi xem lại diff trước khi stage.
@@ -40,6 +75,6 @@ Commit dùng Conventional Commits theo mẫu `type(scope): description`. Scope l
 
 ## CI trên GitHub
 
-Workflow `CI` chạy khi có pull request vào `main` hoặc có push lên `main`. Kiểm tra commit áp dụng cho các commit trong PR. Khi squash merge, dùng thông điệp squash theo Conventional Commits.
+Workflow `CI` chạy khi có pull request vào `main` hoặc có push lên `main`. CI chạy kiểm thử backend, lint và build Admin Web, đồng thời kiểm tra từng commit trong PR. Khi squash merge, dùng thông điệp squash theo Conventional Commits.
 
 Sau khi workflow chạy lần đầu trên GitHub, tạo ruleset cho `main` để yêu cầu pull request, bắt buộc check `Repository checks` pass và chặn force push.
