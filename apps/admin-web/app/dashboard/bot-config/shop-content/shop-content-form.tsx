@@ -10,6 +10,7 @@ import {
   ImageIcon,
   ItalicIcon,
   Link2Icon,
+  Loader2Icon,
   RotateCcwIcon,
   SparklesIcon,
   StoreIcon,
@@ -43,15 +44,15 @@ import {
 } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
+import { BannerImageError, compressBannerImage } from "@/lib/banner-image"
 import type { MessageKey } from "@/lib/i18n/locale"
 
 import { useBotConfig, type ActivationChannel } from "../bot-config-store"
 
-const MAX_BANNER_BYTES = 5 * 1024 * 1024
-const ACCEPTED_BANNER_TYPES = new Set(["image/jpeg", "image/png", "image/webp"])
 const MAX_RICH_TEXT_LENGTH = 1000
 
 const BASE_TEMPLATE_VARIABLES = ["{shop}", "{order_code}", "{product}"] as const
@@ -60,6 +61,13 @@ const CHANNEL_SPECIFIC_VARIABLE: Record<ActivationChannel, string> = {
   email: "{email}",
   phone: "{phone}",
   custom: "{target}",
+}
+
+const BANNER_ERROR_KEYS: Record<BannerImageError["code"], MessageKey> = {
+  invalid_type: "shopContent.invalidImage",
+  raw_too_large: "shopContent.imageTooLarge",
+  compressed_too_large: "shopContent.compressedTooLarge",
+  read_failed: "shopContent.readImageFailed",
 }
 
 type RichTelegramFieldProps = {
@@ -214,49 +222,77 @@ function RichTelegramField({
 
 export function ShopContentForm() {
   const { t } = useLocale()
-  const { state, updateField, updateTemplate, resetTemplates, saveConfig } = useBotConfig()
+  const {
+    botId,
+    state,
+    loading,
+    loadError,
+    saving,
+    reload,
+    updateField,
+    updateTemplate,
+    resetTemplates,
+    saveConfig,
+  } = useBotConfig()
 
   const [activeChannel, setActiveChannel] = useState<ActivationChannel>("email")
   const [validationError, setValidationError] = useState<MessageKey | null>(null)
+  const [compressingBanner, setCompressingBanner] = useState(false)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const viTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const enTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const lastFocusedLangRef = useRef<"vi" | "en">("vi")
 
+  if (botId === null) {
+    return null
+  }
+
+  if (loading) {
+    return (
+      <div className="flex flex-col gap-6">
+        <Skeleton className="h-64 w-full rounded-xl" />
+        <Skeleton className="h-64 w-full rounded-xl" />
+        <Skeleton className="h-72 w-full rounded-xl" />
+      </div>
+    )
+  }
+
+  if (loadError) {
+    return (
+      <AdminNotice error>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span>{loadError || t("botConfig.loadFailed")}</span>
+          <Button size="sm" variant="outline" onClick={() => void reload()}>
+            {t("botConfig.retry")}
+          </Button>
+        </div>
+      </AdminNotice>
+    )
+  }
+
   const availableVariables = [...BASE_TEMPLATE_VARIABLES, CHANNEL_SPECIFIC_VARIABLE[activeChannel]]
   const currentTemplates = state.completionTemplates[activeChannel]
 
-  function handleBannerFileChange(event: ChangeEvent<HTMLInputElement>) {
+  async function handleBannerFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
+    event.target.value = ""
     if (!file) return
 
-    if (!ACCEPTED_BANNER_TYPES.has(file.type)) {
-      toast.error(t("shopContent.invalidImage"))
-      event.target.value = ""
-      return
-    }
-
-    if (file.size > MAX_BANNER_BYTES) {
-      toast.error(t("shopContent.imageTooLarge"))
-      event.target.value = ""
-      return
-    }
-
-    const reader = new FileReader()
-    reader.onload = () => {
-      if (typeof reader.result !== "string") {
+    setCompressingBanner(true)
+    try {
+      const result = await compressBannerImage(file)
+      updateField("bannerDataUrl", result.dataUrl)
+      updateField("bannerFileName", result.fileName)
+    } catch (error) {
+      if (error instanceof BannerImageError) {
+        toast.error(t(BANNER_ERROR_KEYS[error.code]))
+      } else {
         toast.error(t("shopContent.readImageFailed"))
-        return
       }
-      updateField("bannerDataUrl", reader.result)
-      updateField("bannerFileName", file.name)
+    } finally {
+      setCompressingBanner(false)
     }
-    reader.onerror = () => {
-      toast.error(t("shopContent.readImageFailed"))
-    }
-    reader.readAsDataURL(file)
-    event.target.value = ""
   }
 
   function handleRemoveBanner() {
@@ -286,14 +322,20 @@ export function ShopContentForm() {
     insertIntoTemplate(lastFocusedLangRef.current, variable)
   }
 
-  function handleSave() {
+  async function handleSave() {
     if (state.shopName.trim().length === 0) {
       setValidationError("shopContent.nameRequired")
       document.getElementById("shop-name")?.focus()
       return
     }
+    const trimmedZalo = state.zaloSupport.trim()
+    if (trimmedZalo.length > 0 && !/^\d{10}$/.test(trimmedZalo)) {
+      setValidationError("shopContent.invalidZaloPhone")
+      document.getElementById("zalo-support")?.focus()
+      return
+    }
     setValidationError(null)
-    saveConfig()
+    await saveConfig()
   }
 
   return (
@@ -324,7 +366,14 @@ export function ShopContentForm() {
               </div>
 
               <div className="relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg border border-dashed bg-muted/30">
-                {state.bannerDataUrl ? (
+                {compressingBanner ? (
+                  <div className="flex flex-col items-center gap-1.5 px-4 text-center">
+                    <Loader2Icon className="size-6 animate-spin text-muted-foreground" />
+                    <span className="text-xs text-muted-foreground">
+                      {t("shopContent.compressingBanner")}
+                    </span>
+                  </div>
+                ) : state.bannerDataUrl ? (
                   <>
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
@@ -359,17 +408,20 @@ export function ShopContentForm() {
                   type="button"
                   variant="outline"
                   size="sm"
+                  disabled={compressingBanner}
                   onClick={() => fileInputRef.current?.click()}
                 >
                   <UploadIcon />
-                  {t("shopContent.uploadBanner")}
+                  {compressingBanner
+                    ? t("shopContent.compressingBanner")
+                    : t("shopContent.uploadBanner")}
                 </Button>
                 <input
                   ref={fileInputRef}
                   type="file"
                   accept="image/jpeg,image/png,image/webp"
                   className="hidden"
-                  onChange={handleBannerFileChange}
+                  onChange={(event) => void handleBannerFileChange(event)}
                 />
               </div>
             </div>
@@ -409,14 +461,29 @@ export function ShopContentForm() {
                   />
                 </Field>
 
-                <Field>
+                <Field data-invalid={validationError === "shopContent.invalidZaloPhone"}>
                   <FieldLabel htmlFor="zalo-support">{t("shopContent.zaloSupport")}</FieldLabel>
                   <Input
                     id="zalo-support"
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
                     placeholder={t("shopContent.zaloPhone")}
+                    aria-invalid={validationError === "shopContent.invalidZaloPhone"}
                     value={state.zaloSupport}
-                    onChange={(event) => updateField("zaloSupport", event.target.value)}
+                    onChange={(event) => {
+                      const nextValue = event.target.value
+                      updateField("zaloSupport", nextValue)
+                      const trimmed = nextValue.trim()
+                      if (
+                        validationError === "shopContent.invalidZaloPhone" &&
+                        (trimmed.length === 0 || /^\d{10}$/.test(trimmed))
+                      ) {
+                        setValidationError(null)
+                      }
+                    }}
                   />
+                  <FieldDescription>{t("shopContent.zaloPhoneHint")}</FieldDescription>
                 </Field>
               </div>
             </FieldGroup>
@@ -588,12 +655,14 @@ export function ShopContentForm() {
         </CardContent>
 
         <CardFooter className="flex flex-wrap items-center justify-between gap-3 border-t">
-          <p className="text-xs text-muted-foreground">
-            {t("shopContent.localPreviewSave")}
-          </p>
-          <Button type="button" onClick={handleSave}>
+          <p className="text-xs text-muted-foreground">{t("shopContent.saveNote")}</p>
+          <Button
+            type="button"
+            disabled={saving || compressingBanner}
+            onClick={() => void handleSave()}
+          >
             <CheckIcon />
-            {t("shopContent.saveChanges")}
+            {saving ? t("common.saving") : t("shopContent.saveChanges")}
           </Button>
         </CardFooter>
       </Card>

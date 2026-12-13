@@ -12,6 +12,7 @@ import {
   FileIcon,
   FolderIcon,
   LayoutDashboardIcon,
+  ListChecksIcon,
   ListIcon,
   PackageIcon,
   SearchIcon,
@@ -44,6 +45,7 @@ import {
   botsPath,
   categoryPath,
   productPath,
+  setupPath,
   shopContentPath,
   tenantsPath,
 } from "@/lib/admin-navigation"
@@ -51,6 +53,8 @@ import {
 function getNavigation(
   t: ReturnType<typeof useLocale>["t"],
   isSuperAdmin: boolean,
+  setupBadge: string | undefined,
+  setupComplete: boolean,
   onOpenSettings: () => void,
 ) {
   const navMain = [
@@ -61,10 +65,28 @@ function getNavigation(
       icon: <LayoutDashboardIcon />,
     },
     {
+      id: "setup-guide",
+      title: t("nav.setupGuide"),
+      url: setupPath,
+      icon: <ListChecksIcon />,
+      badge: setupBadge,
+      badgeComplete: setupComplete,
+    },
+    {
       id: "bots",
       title: t("nav.bots"),
       url: botsPath,
       icon: <BotIcon />,
+    },
+    {
+      id: "bot-config",
+      title: t("nav.botConfig"),
+      url: botSourcePath,
+      icon: <Settings2Icon />,
+      items: [
+        { title: t("nav.botSource"), url: botSourcePath },
+        { title: t("nav.shopContent"), url: shopContentPath },
+      ],
     },
     {
       id: "categories",
@@ -77,16 +99,6 @@ function getNavigation(
       title: t("nav.products"),
       url: productPath,
       icon: <PackageIcon />,
-    },
-    {
-      id: "bot-config",
-      title: t("nav.botConfig"),
-      url: botSourcePath,
-      icon: <Settings2Icon />,
-      items: [
-        { title: t("nav.botSource"), url: botSourcePath },
-        { title: t("nav.shopContent"), url: shopContentPath },
-      ],
     },
     ...(isSuperAdmin
       ? [
@@ -171,10 +183,19 @@ function getNavigation(
 
 export function AppSidebar({ ...props }: ComponentProps<typeof Sidebar>) {
   const { t } = useLocale()
-  const { user } = useAdminSession()
+  const { user, activeBot } = useAdminSession()
   const { isMobile, setOpenMobile } = useSidebar()
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const data = getNavigation(t, user.role === "super_admin", () => {
+  const setupBadge =
+    activeBot && activeBot.setup_total_steps > 0
+      ? `${activeBot.setup_completed_steps}/${activeBot.setup_total_steps}`
+      : undefined
+  const setupComplete = Boolean(
+    activeBot &&
+      activeBot.setup_total_steps > 0 &&
+      activeBot.setup_completed_steps >= activeBot.setup_total_steps,
+  )
+  const data = getNavigation(t, user.role === "super_admin", setupBadge, setupComplete, () => {
     if (isMobile) setOpenMobile(false)
     setSettingsOpen(true)
   })

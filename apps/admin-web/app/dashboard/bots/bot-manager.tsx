@@ -4,6 +4,9 @@ import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import {
   BotIcon,
   CheckCircle2Icon,
+  ExternalLinkIcon,
+  EyeIcon,
+  EyeOffIcon,
   PencilIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -71,6 +74,22 @@ type BotListingState =
   | { status: "failed"; message: string }
   | { status: "ready"; items: BotItem[] }
 
+const BOTFATHER_URL = "https://t.me/BotFather"
+
+function BotFatherLink({ className = "" }: { className?: string }) {
+  return (
+    <a
+      href={BOTFATHER_URL}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={`inline-flex items-center gap-0.5 font-medium text-primary underline underline-offset-4 hover:text-primary/80 ${className}`}
+    >
+      @BotFather
+      <ExternalLinkIcon className="size-3" />
+    </a>
+  )
+}
+
 function toSlug(value: string): string {
   return value
     .toLowerCase()
@@ -113,6 +132,7 @@ function BotFormSheet({
   const [slugEdited, setSlugEdited] = useState(Boolean(bot))
   const [tenantId, setTenantId] = useState<string>(String(bot?.tenant_id ?? tenants[0]?.id ?? 1))
   const [botToken, setBotToken] = useState("")
+  const [showBotToken, setShowBotToken] = useState(false)
   const [clearToken, setClearToken] = useState(false)
   const [ownerTelegramId, setOwnerTelegramId] = useState(
     bot?.owner_telegram_id ? String(bot.owner_telegram_id) : "",
@@ -214,10 +234,17 @@ function BotFormSheet({
         <SheetHeader>
           <SheetTitle>{bot ? t("bots.edit") : t("bots.add")}</SheetTitle>
           <SheetDescription>
-            {bot ? t("bots.editDescription") : t("bots.createDescription")}
+            {bot ? (
+              t("bots.editDescription")
+            ) : (
+              <>
+                {t("bots.createDescriptionPrefix")} <BotFatherLink />{" "}
+                {t("bots.createDescriptionSuffix")}
+              </>
+            )}
           </SheetDescription>
         </SheetHeader>
-        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+        <form onSubmit={handleSubmit} autoComplete="off" className="flex min-h-0 flex-1 flex-col">
           <div className="flex-1 overflow-y-auto px-4 pb-4">
             <FieldGroup>
               {error && <AdminNotice error>{error}</AdminNotice>}
@@ -272,17 +299,58 @@ function BotFormSheet({
                   </Select>
                 </Field>
               )}
+              <div className="rounded-lg border bg-muted/40 p-3 text-xs leading-relaxed">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-medium text-foreground">
+                  <span>
+                    {t("bots.botFatherGuideTitle")} <BotFatherLink />
+                  </span>
+                  <a
+                    href={BOTFATHER_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-md border bg-background px-2 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-muted"
+                  >
+                    {t("bots.botFatherOpen")}
+                    <ExternalLinkIcon className="size-3" />
+                  </a>
+                </div>
+                <ol className="mt-2 list-decimal space-y-1 pl-4 text-muted-foreground">
+                  <li>
+                    {t("bots.botFatherStep1Prefix")} <BotFatherLink />{" "}
+                    {t("bots.botFatherStep1Suffix")}
+                  </li>
+                  <li>{t("bots.botFatherStep2")}</li>
+                  <li>{t("bots.botFatherStep3")}</li>
+                  <li>{t("bots.botFatherStep4")}</li>
+                </ol>
+              </div>
               <Field>
                 <FieldLabel htmlFor="bot-token-input">{t("bots.token")}</FieldLabel>
-                <Input
-                  id="bot-token-input"
-                  type="password"
-                  autoComplete="off"
-                  placeholder={t("bots.tokenPlaceholder")}
-                  value={botToken}
-                  disabled={clearToken}
-                  onChange={(event) => setBotToken(event.target.value)}
-                />
+                <div className="relative">
+                  <Input
+                    id="bot-token-input"
+                    name="telegram_bot_token"
+                    type={showBotToken ? "text" : "password"}
+                    autoComplete="new-password"
+                    placeholder={t("bots.tokenPlaceholder")}
+                    value={botToken}
+                    disabled={clearToken}
+                    className="pr-9"
+                    onChange={(event) => setBotToken(event.target.value)}
+                  />
+                  <button
+                    type="button"
+                    aria-label={t(showBotToken ? "common.hide" : "common.show") + " BOT_TOKEN"}
+                    onClick={() => setShowBotToken((prev) => !prev)}
+                    className="absolute inset-y-0 right-0 flex items-center px-2.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none"
+                  >
+                    {showBotToken ? (
+                      <EyeOffIcon className="size-4" />
+                    ) : (
+                      <EyeIcon className="size-4" />
+                    )}
+                  </button>
+                </div>
                 {bot?.has_token && (
                   <FieldDescription>
                     {bot.token_masked ? `${bot.token_masked} · ` : ""}
@@ -306,7 +374,10 @@ function BotFormSheet({
                 <FieldLabel htmlFor="bot-owner-id">{t("bots.ownerTelegramId")}</FieldLabel>
                 <Input
                   id="bot-owner-id"
+                  name="telegram_owner_numeric_id"
+                  type="text"
                   inputMode="numeric"
+                  autoComplete="off"
                   placeholder={t("bots.ownerTelegramIdPlaceholder")}
                   value={ownerTelegramId}
                   onChange={(event) => setOwnerTelegramId(event.target.value)}

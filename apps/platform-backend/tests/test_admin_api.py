@@ -45,7 +45,7 @@ class SharedDatabaseStartupTests(IsolatedAsyncioTestCase):
             async with api.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0005_multi_tenant_foundation",
+                    "0006_supplier_sources",
                 )
 
 

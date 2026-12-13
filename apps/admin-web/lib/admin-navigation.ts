@@ -3,12 +3,14 @@ import {
   Building2Icon,
   FolderIcon,
   LayoutDashboardIcon,
+  ListChecksIcon,
   PackageIcon,
   type LucideIcon,
 } from "lucide-react"
 
 import type { MessageKey } from "@/lib/i18n/locale"
 
+export const setupPath = "/dashboard/setup"
 export const categoryPath = "/dashboard/categories"
 export const productPath = "/dashboard/products"
 export const botsPath = "/dashboard/bots"
@@ -23,6 +25,7 @@ export const adminNavigation: Array<{
   icon: LucideIcon
 }> = [
   { href: "/dashboard", titleKey: "nav.dashboard", icon: LayoutDashboardIcon },
+  { href: setupPath, titleKey: "nav.setupGuide", icon: ListChecksIcon },
   { href: botsPath, titleKey: "nav.bots", icon: BotIcon },
   { href: categoryPath, titleKey: "nav.categories", icon: FolderIcon },
   { href: productPath, titleKey: "nav.products", icon: PackageIcon },

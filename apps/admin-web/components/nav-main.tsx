@@ -23,6 +23,7 @@ import {
   SidebarGroup,
   SidebarGroupContent,
   SidebarMenu,
+  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarMenuSub,
@@ -30,6 +31,7 @@ import {
   SidebarMenuSubItem,
   useSidebar,
 } from "@/components/ui/sidebar"
+import { cn } from "@/lib/utils"
 
 function CollapsibleNavItem({
   item,
@@ -112,6 +114,8 @@ export function NavMain({
     title: string
     url: string
     icon?: React.ReactNode
+    badge?: string
+    badgeComplete?: boolean
     items?: {
       title: string
       url: string
@@ -195,8 +199,9 @@ export function NavMain({
               return (
                 <SidebarMenuItem key={item.id}>
                   <SidebarMenuButton
-                    tooltip={item.title}
+                    tooltip={item.badge ? `${item.title} (${item.badge})` : item.title}
                     isActive={active}
+                    className={item.badge ? "pr-12" : undefined}
                     onClick={() => {
                       if (isMobile) setOpenMobile(false)
                     }}
@@ -205,6 +210,19 @@ export function NavMain({
                     {item.icon}
                     <span>{item.title}</span>
                   </SidebarMenuButton>
+                  {item.badge ? (
+                    <SidebarMenuBadge
+                      data-slot="setup-progress-badge"
+                      className={cn(
+                        "rounded-full px-1.5 text-[11px] font-medium",
+                        item.badgeComplete
+                          ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+                          : "bg-muted text-muted-foreground",
+                      )}
+                    >
+                      {item.badge}
+                    </SidebarMenuBadge>
+                  ) : null}
                 </SidebarMenuItem>
               )
             }

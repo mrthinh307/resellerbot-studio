@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
+import crypto from "node:crypto"
 import fs from "node:fs"
 import net from "node:net"
 import os from "node:os"
@@ -123,6 +124,9 @@ async function saveScreenshot(page, name) {
 async function main() {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "telebot-e2e-"))
   const dbPath = path.join(tempDir, "e2e.db").replace(/\\/g, "/")
+  const fernetKey =
+    process.env.APP_ENCRYPTION_KEY ||
+    crypto.randomBytes(32).toString("base64").replace(/\+/g, "-").replace(/\//g, "_")
   const apiPort = await getFreePort()
   const webPort = await getFreePort()
   const apiOrigin = `http://127.0.0.1:${apiPort}`
@@ -168,6 +172,7 @@ async function main() {
           ADMIN_EMAIL: TEST_EMAIL,
           ADMIN_PASSWORD_HASH: passwordHash,
           ADMIN_WEB_ORIGIN: webOrigin,
+          APP_ENCRYPTION_KEY: fernetKey,
         },
         stdio: ["ignore", "pipe", "pipe"],
       }
@@ -212,6 +217,7 @@ async function main() {
       viewport: { width: 1440, height: 900 },
       colorScheme: "dark",
     })
+    await context.addCookies([{ name: "admin_locale", value: "en", url: webOrigin }])
     const page = await context.newPage()
 
     const consoleErrors = []
@@ -230,15 +236,19 @@ async function main() {
     await page.fill("#email", TEST_EMAIL)
     await page.fill("#password", TEST_PASSWORD)
     await Promise.all([
-      page.waitForURL("**/dashboard/categories**"),
+      page.waitForURL("**/dashboard"),
       page.getByRole("button", { name: "Sign in" }).click(),
+    ])
+    await Promise.all([
+      page.waitForURL("**/dashboard/categories**"),
+      page.getByRole("link", { name: "Categories", exact: true }).click(),
     ])
     await page.getByRole("table", { name: "Product categories" }).waitFor()
 
     // 2. Create Category 1 with Telegram Emoji Picker
     await page.getByRole("button", { name: "Add category" }).click()
     await page.fill("#category-name-en", "AI Tools ")
-    await page.getByRole("button", { name: "Insert emoji into English name" }).click()
+    await page.getByRole("button", { name: "Insert emoji into English name" }).first().click()
     const emojiSearch = page.getByRole("textbox", { name: "Search emoji" })
     await emojiSearch.waitFor()
     await emojiSearch.fill("rocket")
@@ -254,7 +264,7 @@ async function main() {
     await page.getByRole("button", { name: "rocket" }).first().click()
     assert.equal(await page.inputValue("#category-name-vi"), "Công cụ AI 🚀")
 
-    await page.getByRole("button", { name: "Save category" }).click()
+    await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click()
     await page.getByText("Category created and hidden until published.").last().waitFor()
 
     // Switch back to All categories and create 2 more categories
@@ -268,7 +278,7 @@ async function main() {
       await page.getByRole("button", { name: "Add category" }).click()
       await page.fill("#category-name-en", en)
       await page.fill("#category-name-vi", vi)
-      await page.getByRole("button", { name: "Save category" }).click()
+      await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click()
       await page.getByText("Category created and hidden until published.").last().waitFor()
     }
 
@@ -312,7 +322,7 @@ async function main() {
 
     // 6. Multi-select bulk Publish
     await page.getByRole("checkbox", { name: "Select all categories on this page" }).click()
-    await page.getByText("3 of 3 row(s) selected.").waitFor()
+    await page.getByText("3 / 3 rows selected.").waitFor()
     await page.getByRole("button", { name: "Publish", exact: true }).click()
     await page.getByRole("button", { name: "Publish selected" }).click()
     await page.getByText("3 categories published.").waitFor()
@@ -335,24 +345,24 @@ async function main() {
     await page.locator("#product-category").click()
     await page.getByRole("option", { name: "AI Tools 🚀" }).click()
     await page.fill("#product-name-en", "Prompt Pack ")
-    await page.getByRole("button", { name: "Insert emoji into English name" }).click()
+    await page.getByRole("button", { name: "Insert emoji into English name" }).first().click()
     await page.getByRole("textbox", { name: "Search emoji" }).fill("zap")
     await page.getByRole("button", { name: "high voltage" }).first().click()
     assert.equal(await page.inputValue("#product-name-en"), "Prompt Pack ⚡")
 
     await page.fill("#product-name-vi", "Bộ Prompt ")
-    await page.getByRole("button", { name: "Insert emoji into Vietnamese name" }).click()
+    await page.getByRole("button", { name: "Insert emoji into Vietnamese name" }).first().click()
     await page.getByRole("textbox", { name: "Search emoji" }).fill("zap")
     await page.getByRole("button", { name: "high voltage" }).first().click()
 
     await page.fill("#product-price-vnd", "125000")
     await page.fill("#product-description-en", "Instant digital code ")
-    await page.getByRole("button", { name: "Insert emoji into English description" }).click()
+    await page.getByRole("button", { name: "Insert emoji into English name" }).nth(1).click()
     await page.getByRole("textbox", { name: "Search emoji" }).fill("package")
     await page.getByRole("button", { name: "package" }).first().click()
 
     await saveScreenshot(page, "03-product-form.png")
-    await page.getByRole("button", { name: "Save product" }).click()
+    await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click()
     await page.getByText("Product created and hidden until published.").last().waitFor()
 
     // Create Product 2 in Design Kits
@@ -362,7 +372,7 @@ async function main() {
     await page.fill("#product-name-en", "Design Bundle")
     await page.fill("#product-name-vi", "Gói Thiết Kế")
     await page.fill("#product-price-vnd", "250000")
-    await page.getByRole("button", { name: "Save product" }).click()
+    await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click()
     await page.getByText("Product created and hidden until published.").last().waitFor()
 
     await page.getByRole("tab", { name: /All products/ }).click()
@@ -407,7 +417,7 @@ async function main() {
 
     // Multi-select bulk Publish on products
     await page.getByRole("checkbox", { name: "Select all products on this page" }).click()
-    await page.getByText("2 of 2 row(s) selected.").waitFor()
+    await page.getByText("2 / 2 rows selected.").waitFor()
     await page.getByRole("button", { name: "Publish", exact: true }).click()
     await page.getByRole("button", { name: "Publish selected" }).click()
     await page.getByText("2 products published.").waitFor()
@@ -438,7 +448,7 @@ async function main() {
     const packRow = productsTable.locator("tbody tr", { hasText: "Prompt Pack ⚡" })
     await packRow.getByRole("button", { name: "Actions for Prompt Pack ⚡" }).click()
     await page.getByRole("menuitem", { name: "Delete" }).click()
-    await page.getByRole("button", { name: "Delete product" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Delete", exact: true }).click()
     await page.getByText("Product deleted.").waitFor()
 
     // Return to Categories and delete now-empty AI Tools 🚀
@@ -450,12 +460,12 @@ async function main() {
     await aiRowEmpty.getByText("0 products").waitFor()
     await aiRowEmpty.getByRole("button", { name: "Actions for AI Tools 🚀" }).click()
     await page.getByRole("menuitem", { name: "Delete" }).click()
-    await page.getByRole("button", { name: "Delete category" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Delete", exact: true }).click()
     await page.getByText("Category deleted.").waitFor()
 
+    assert.deepEqual(serverErrors, [], `HTTP errors:\n${serverErrors.join("\n")}`)
     assert.deepEqual(consoleErrors, [], `Console errors:\n${consoleErrors.join("\n")}`)
     assert.deepEqual(pageErrors, [], `Page errors:\n${pageErrors.join("\n")}`)
-    assert.deepEqual(serverErrors, [], `5xx responses:\n${serverErrors.join("\n")}`)
 
     console.log("E2E catalog verification passed: login, emoji picker, categories, products, reorder, bulk actions, delete guard.")
   } finally {

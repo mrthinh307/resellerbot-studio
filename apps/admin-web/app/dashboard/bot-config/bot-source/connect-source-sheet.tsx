@@ -9,6 +9,14 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import {
   Sheet,
   SheetContent,
   SheetDescription,
@@ -16,9 +24,11 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
+import { adminErrorText, type SupplierProviderType } from "@/lib/admin-api"
 
 export type ConnectSourceInput = {
   name: string
+  providerType: SupplierProviderType
   apiUrl: string
   apiKey: string
 }
@@ -39,17 +49,25 @@ export function ConnectSourceSheet({
 }: {
   open: boolean
   onClose: () => void
-  onAdd: (source: ConnectSourceInput) => void
+  onAdd: (source: ConnectSourceInput) => Promise<void>
 }) {
   const { t } = useLocale()
   const [name, setName] = useState("")
+  const [providerType, setProviderType] = useState<SupplierProviderType>("canboso_v2")
   const [apiUrl, setApiUrl] = useState("")
   const [apiKey, setApiKey] = useState("")
   const [showApiKey, setShowApiKey] = useState(false)
   const [error, setError] = useState("")
+  const [saving, setSaving] = useState(false)
+
+  const providerOptions: Array<{ value: SupplierProviderType; label: string }> = [
+    { value: "canboso_v2", label: t("connectSource.providerCanboso") },
+    { value: "generic_rest", label: t("connectSource.providerGeneric") },
+  ]
 
   function resetForm() {
     setName("")
+    setProviderType("canboso_v2")
     setApiUrl("")
     setApiKey("")
     setShowApiKey(false)
@@ -57,12 +75,15 @@ export function ConnectSourceSheet({
   }
 
   function handleClose() {
+    if (saving) return
     resetForm()
     onClose()
   }
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (saving) return
+
     const trimmedName = name.trim()
     const trimmedUrl = apiUrl.trim()
     const trimmedKey = apiKey.trim()
@@ -82,13 +103,22 @@ export function ConnectSourceSheet({
       return
     }
 
-    onAdd({
-      name: trimmedName,
-      apiUrl: trimmedUrl,
-      apiKey: trimmedKey,
-    })
-    resetForm()
-    onClose()
+    setSaving(true)
+    setError("")
+    try {
+      await onAdd({
+        name: trimmedName,
+        providerType,
+        apiUrl: trimmedUrl,
+        apiKey: trimmedKey,
+      })
+      resetForm()
+      onClose()
+    } catch (failure) {
+      setError(adminErrorText(failure, t))
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
@@ -98,12 +128,13 @@ export function ConnectSourceSheet({
         if (!nextOpen) handleClose()
       }}
     >
-      <SheetContent className="data-[side=right]:w-full sm:data-[side=right]:max-w-md">
+      <SheetContent
+        className="data-[side=right]:w-full sm:data-[side=right]:max-w-md"
+        showCloseButton={!saving}
+      >
         <SheetHeader>
           <SheetTitle>{t("connectSource.title")}</SheetTitle>
-          <SheetDescription>
-            {t("connectSource.description")}
-          </SheetDescription>
+          <SheetDescription>{t("connectSource.description")}</SheetDescription>
         </SheetHeader>
 
         <form onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
@@ -112,11 +143,39 @@ export function ConnectSourceSheet({
               {error ? <AdminNotice error>{error}</AdminNotice> : null}
 
               <Field>
+                <FieldLabel htmlFor="source-provider-type">{t("connectSource.providerType")}</FieldLabel>
+                <Select
+                  value={providerType}
+                  items={providerOptions}
+                  disabled={saving}
+                  onValueChange={(value) => {
+                    if (value === "canboso_v2" || value === "generic_rest") {
+                      setProviderType(value)
+                    }
+                  }}
+                >
+                  <SelectTrigger id="source-provider-type" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {providerOptions.map((option) => (
+                        <SelectItem key={option.value} value={option.value}>
+                          {option.label}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+
+              <Field>
                 <FieldLabel htmlFor="source-name">{t("connectSource.name")}</FieldLabel>
                 <Input
                   id="source-name"
                   placeholder={t("connectSource.nameExample")}
                   value={name}
+                  disabled={saving}
                   onChange={(event) => {
                     setName(event.target.value)
                     if (error) setError("")
@@ -132,6 +191,7 @@ export function ConnectSourceSheet({
                   type="url"
                   placeholder="https://api.supplier.example"
                   value={apiUrl}
+                  disabled={saving}
                   onChange={(event) => {
                     setApiUrl(event.target.value)
                     if (error) setError("")
@@ -149,6 +209,7 @@ export function ConnectSourceSheet({
                     type={showApiKey ? "text" : "password"}
                     placeholder={t("connectSource.apiKeyPlaceholder")}
                     value={apiKey}
+                    disabled={saving}
                     onChange={(event) => {
                       setApiKey(event.target.value)
                       if (error) setError("")
@@ -175,11 +236,11 @@ export function ConnectSourceSheet({
           </div>
 
           <SheetFooter className="border-t">
-            <Button type="submit">
+            <Button type="submit" disabled={saving}>
               <Link2Icon />
-              {t("botSource.connect")}
+              {saving ? t("common.saving") : t("botSource.connect")}
             </Button>
-            <Button type="button" variant="outline" onClick={handleClose}>
+            <Button type="button" variant="outline" disabled={saving} onClick={handleClose}>
               {t("common.cancel")}
             </Button>
           </SheetFooter>

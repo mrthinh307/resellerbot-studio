@@ -224,3 +224,31 @@ class AdminWebSession(Base):
         ForeignKey("bots.id", ondelete="SET NULL"), nullable=True
     )
     expires_at: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+
+
+class SupplierSource(Base):
+    __tablename__ = "supplier_sources"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    bot_id: Mapped[int] = mapped_column(
+        ForeignKey("bots.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    provider_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="canboso_v2"
+    )
+    api_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    api_key_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="connected")
+    balance_vnd: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    catalog_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.current_timestamp()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.current_timestamp(),
+        onupdate=func.current_timestamp(),
+    )

@@ -21,6 +21,9 @@ import {
   UserCheckIcon,
 } from "lucide-react"
 
+import { AdminNotice } from "@/components/admin-notice"
+import { useCurrency } from "@/components/currency-provider"
+import { useLocale } from "@/components/locale-provider"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -33,8 +36,6 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { useCurrency } from "@/components/currency-provider"
-import { useLocale } from "@/components/locale-provider"
 import {
   Card,
   CardAction,
@@ -49,15 +50,16 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Separator } from "@/components/ui/separator"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import type { MessageKey } from "@/lib/i18n/locale"
+import type { SupplierSourceItem, SupplierSourceStatus } from "@/lib/admin-api"
+import { localeTag, type MessageKey } from "@/lib/i18n/locale"
 import { cn } from "@/lib/utils"
 
 import {
   calculateResellerPrice,
   type BaseCurrencyMode,
-  type SupplierSource,
   useBotConfig,
 } from "../bot-config-store"
 import { ConnectSourceSheet } from "./connect-source-sheet"
@@ -141,6 +143,15 @@ const CURRENCY_OPTIONS: Array<{
   },
 ]
 
+const SOURCE_STATUS_META: Record<
+  SupplierSourceStatus,
+  { dotClass: string; labelKey: MessageKey }
+> = {
+  connected: { dotClass: "bg-emerald-500", labelKey: "botSource.connected" },
+  paused: { dotClass: "bg-amber-500", labelKey: "botSource.statusPaused" },
+  error: { dotClass: "bg-destructive", labelKey: "botSource.statusError" },
+}
+
 function HelpTooltip({ text, label }: { text: string; label: string }) {
   return (
     <Tooltip>
@@ -161,12 +172,55 @@ function HelpTooltip({ text, label }: { text: string; label: string }) {
 }
 
 export function BotSourceForm() {
-  const { t } = useLocale()
+  const { locale, t } = useLocale()
   const { formatPrice } = useCurrency()
-  const { state, updateField, addSource, syncSource, removeSource, saveConfig } = useBotConfig()
+  const {
+    botId,
+    hasToken,
+    tokenMasked,
+    isVerified,
+    telegramUsername,
+    sources,
+    state,
+    loading,
+    loadError,
+    saving,
+    reload,
+    updateField,
+    addSource,
+    removeSource,
+    saveConfig,
+  } = useBotConfig()
   const [showToken, setShowToken] = useState(false)
   const [connectOpen, setConnectOpen] = useState(false)
-  const [sourceToDisconnect, setSourceToDisconnect] = useState<SupplierSource | null>(null)
+  const [sourceToDisconnect, setSourceToDisconnect] = useState<SupplierSourceItem | null>(null)
+
+  if (botId === null) {
+    return null
+  }
+
+  if (loading) {
+    return (
+      <div className="flex flex-col gap-6">
+        <Skeleton className="h-64 w-full rounded-xl" />
+        <Skeleton className="h-44 w-full rounded-xl" />
+        <Skeleton className="h-72 w-full rounded-xl" />
+      </div>
+    )
+  }
+
+  if (loadError) {
+    return (
+      <AdminNotice error>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span>{loadError || t("botConfig.loadFailed")}</span>
+          <Button size="sm" variant="outline" onClick={() => void reload()}>
+            {t("botConfig.retry")}
+          </Button>
+        </div>
+      </AdminNotice>
+    )
+  }
 
   const sampleSourcePrice = 100_000
   const previewSellingPrice = calculateResellerPrice(sampleSourcePrice, state.markupPercent)
@@ -190,20 +244,40 @@ export function BotSourceForm() {
           <FieldGroup>
             <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
               <Field>
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <FieldLabel htmlFor="bot-token">BOT_TOKEN</FieldLabel>
-                    <HelpTooltip label={t("botSource.botToken") + " " + t("common.help")} text={t("botSource.botTokenHelp")} />
+                    <HelpTooltip
+                      label={t("botSource.botToken") + " " + t("common.help")}
+                      text={t("botSource.botTokenHelp")}
+                    />
                   </div>
-                  <Badge variant="secondary">{t("common.required")}</Badge>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {hasToken && tokenMasked ? (
+                      <Badge variant="outline" className="font-mono text-xs">
+                        {tokenMasked}
+                      </Badge>
+                    ) : null}
+                    {hasToken && isVerified ? (
+                      <Badge variant="secondary">
+                        {telegramUsername ? `@${telegramUsername}` : t("botConfig.statusVerified")}
+                      </Badge>
+                    ) : (
+                      <Badge variant="secondary">{t("common.required")}</Badge>
+                    )}
+                  </div>
                 </div>
                 <div className="relative">
                   <Input
                     id="bot-token"
                     type={showToken ? "text" : "password"}
-                    placeholder={t("botSource.enterBotToken")}
-                    value={state.botToken}
-                    onChange={(event) => updateField("botToken", event.target.value)}
+                    placeholder={
+                      hasToken
+                        ? t("botSource.keepExistingTokenPlaceholder")
+                        : t("botSource.enterBotToken")
+                    }
+                    value={state.pendingBotToken}
+                    onChange={(event) => updateField("pendingBotToken", event.target.value)}
                     className="pr-9"
                     autoComplete="off"
                   />
@@ -220,13 +294,19 @@ export function BotSourceForm() {
                     )}
                   </button>
                 </div>
+                {hasToken ? (
+                  <FieldDescription>{t("botSource.savedTokenHint")}</FieldDescription>
+                ) : null}
               </Field>
 
               <Field>
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <FieldLabel htmlFor="owner-telegram-id">OWNER_TELEGRAM_USER_ID</FieldLabel>
-                    <HelpTooltip label={"OWNER_TELEGRAM_USER_ID " + t("common.help")} text={t("botSource.ownerIdHelp")} />
+                    <HelpTooltip
+                      label={"OWNER_TELEGRAM_USER_ID " + t("common.help")}
+                      text={t("botSource.ownerIdHelp")}
+                    />
                   </div>
                   <Badge variant="outline">{t("common.optional")}</Badge>
                 </div>
@@ -250,6 +330,7 @@ export function BotSourceForm() {
                   id="markup-percent"
                   type="number"
                   min={0}
+                  max={1000}
                   step={1}
                   placeholder={t("botSource.exampleMarkup")}
                   className="pr-8"
@@ -260,9 +341,7 @@ export function BotSourceForm() {
                   %
                 </span>
               </div>
-              <FieldDescription>
-                {t("botSource.markupDescription")}
-              </FieldDescription>
+              <FieldDescription>{t("botSource.markupDescription")}</FieldDescription>
               <div>
                 <Badge variant="secondary" className="font-normal">
                   {t("botSource.preview", {
@@ -301,14 +380,23 @@ export function BotSourceForm() {
         </CardHeader>
 
         <CardContent>
-          {state.sources.length === 0 ? (
+          {sources.length === 0 ? (
             <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
               {t("botSource.noSources")}
             </div>
           ) : (
             <div className="flex flex-col gap-3">
-              {state.sources.map((source) => {
-                const isSyncing = source.status === "syncing"
+              {sources.map((source) => {
+                const statusMeta = SOURCE_STATUS_META[source.status] ?? SOURCE_STATUS_META.connected
+                const providerLabel = t(
+                  source.provider_type === "canboso_v2"
+                    ? "botSource.providerCanboso"
+                    : "botSource.providerGeneric",
+                )
+                const syncedLabel = source.last_synced_at
+                  ? new Date(source.last_synced_at).toLocaleString(localeTag(locale))
+                  : t("botSource.neverSynced")
+
                 return (
                   <div
                     key={source.id}
@@ -319,39 +407,55 @@ export function BotSourceForm() {
                         <span className="font-medium text-foreground">{source.name}</span>
                         <Badge variant="outline" className="gap-1.5">
                           <span
-                            className={cn(
-                              "size-1.5 rounded-full",
-                              isSyncing ? "animate-pulse bg-amber-500" : "bg-emerald-500"
-                            )}
+                            className={cn("size-1.5 rounded-full", statusMeta.dotClass)}
                             aria-hidden="true"
                           />
-                          {isSyncing ? t("botSource.syncing") : t("botSource.connected")}
+                          {t(statusMeta.labelKey)}
                         </Badge>
+                        <Badge variant="secondary">{providerLabel}</Badge>
                       </div>
-                      <p className="truncate text-xs text-muted-foreground">{source.apiUrl}</p>
+                      <p className="truncate text-xs text-muted-foreground">{source.api_url}</p>
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                        <span>
+                          {t("botSource.apiKeyLabel")}{" "}
+                          <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
+                            {source.api_key_masked}
+                          </code>
+                        </span>
                         <span>
                           {t("botSource.balance")}{" "}
                           <strong className="font-medium text-foreground">
-                            {formatPrice(source.balanceVnd)}
+                            {formatPrice(source.balance_vnd)}
                           </strong>
                         </span>
-                        <span>{t("botSource.items", { count: source.catalogCount })}</span>
-                        <span>{t("botSource.lastSynced")} {source.lastSyncedAt === "Just now" ? t("botConfig.justNow") : source.lastSyncedAt}</span>
+                        <span>{t("botSource.items", { count: source.catalog_count })}</span>
+                        <span>
+                          {t("botSource.lastSynced")} {syncedLabel}
+                        </span>
                       </div>
                     </div>
 
                     <div className="flex shrink-0 items-center gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={isSyncing}
-                        onClick={() => syncSource(source.id)}
-                      >
-                        <RefreshCwIcon className={cn(isSyncing && "animate-spin")} />
-                        {t("botSource.sync")}
-                      </Button>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <span tabIndex={0} className="inline-flex">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled
+                                aria-label={`${t("botSource.sync")} — ${t("botSource.syncMilestone4Note")}`}
+                              >
+                                <RefreshCwIcon />
+                                {t("botSource.sync")}
+                              </Button>
+                            </span>
+                          }
+                        />
+                        <TooltipContent>{t("botSource.syncMilestone4Note")}</TooltipContent>
+                      </Tooltip>
+
                       <Button
                         type="button"
                         variant="outline"
@@ -388,7 +492,8 @@ export function BotSourceForm() {
           <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-sm text-amber-900 dark:text-amber-200">
             <ShieldAlertIcon className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
             <span>
-              <strong>{t("botSource.important")}</strong>{" "}{t("botSource.botAdminRequirement")}
+              <strong>{t("botSource.important")}</strong>{" "}
+              {t("botSource.botAdminRequirement")}
             </span>
           </div>
 
@@ -398,7 +503,10 @@ export function BotSourceForm() {
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <FieldLabel htmlFor="channel-link">{t("botSource.channelLink")}</FieldLabel>
-                    <HelpTooltip label={t("botSource.channelLink") + " " + t("common.help")} text={t("botSource.channelLinkHelp")} />
+                    <HelpTooltip
+                      label={t("botSource.channelLink") + " " + t("common.help")}
+                      text={t("botSource.channelLinkHelp")}
+                    />
                   </div>
                   <Badge variant="outline">{t("botSource.channelGroup")}</Badge>
                 </div>
@@ -414,7 +522,10 @@ export function BotSourceForm() {
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <FieldLabel htmlFor="topic-id">{t("botSource.topicId")}</FieldLabel>
-                    <HelpTooltip label={t("botSource.topicId") + " " + t("common.help")} text={t("botSource.topicIdHelp")} />
+                    <HelpTooltip
+                      label={t("botSource.topicId") + " " + t("common.help")}
+                      text={t("botSource.topicIdHelp")}
+                    />
                   </div>
                   <Badge variant="outline">{t("common.optional")}</Badge>
                 </div>
@@ -431,7 +542,10 @@ export function BotSourceForm() {
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <FieldLabel htmlFor="chat-id">{t("botSource.chatId")}</FieldLabel>
-                  <HelpTooltip label={t("botSource.chatId") + " " + t("common.help")} text={t("botSource.chatIdHelp")} />
+                  <HelpTooltip
+                    label={t("botSource.chatId") + " " + t("common.help")}
+                    text={t("botSource.chatIdHelp")}
+                  />
                 </div>
                 <Badge variant="outline">{t("common.optional")}</Badge>
               </div>
@@ -505,7 +619,7 @@ export function BotSourceForm() {
                       "flex cursor-pointer items-start gap-3 rounded-lg border p-3.5 transition-colors",
                       isSelected
                         ? "border-primary bg-primary/5"
-                        : "border-border hover:bg-muted/40"
+                        : "border-border hover:bg-muted/40",
                     )}
                   >
                     <RadioGroupItem id={option.id} value={option.value} className="mt-0.5" />
@@ -525,12 +639,10 @@ export function BotSourceForm() {
         </CardContent>
 
         <CardFooter className="flex flex-wrap items-center justify-between gap-3 border-t">
-          <p className="text-xs text-muted-foreground">
-            {t("botSource.rememberToSave")}
-          </p>
-          <Button type="button" onClick={saveConfig}>
+          <p className="text-xs text-muted-foreground">{t("botSource.rememberToSave")}</p>
+          <Button type="button" disabled={saving} onClick={() => void saveConfig()}>
             <CheckIcon />
-            {t("botSource.saveChanges")}
+            {saving ? t("common.saving") : t("botSource.saveChanges")}
           </Button>
         </CardFooter>
       </Card>
@@ -562,7 +674,7 @@ export function BotSourceForm() {
               variant="destructive"
               onClick={() => {
                 if (sourceToDisconnect) {
-                  removeSource(sourceToDisconnect.id)
+                  void removeSource(sourceToDisconnect.id)
                   setSourceToDisconnect(null)
                 }
               }}

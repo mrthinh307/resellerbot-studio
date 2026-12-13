@@ -1,12 +1,12 @@
 "use client"
 
+import { useRouter } from "next/navigation"
 import {
   createContext,
   useCallback,
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react"
@@ -14,36 +14,31 @@ import { toast } from "sonner"
 
 import { useAdminSession } from "@/components/admin-session-provider"
 import { useLocale } from "@/components/locale-provider"
-import { localeTag } from "@/lib/i18n/locale"
+import {
+  AdminApiError,
+  adminErrorText,
+  adminRequestForBot,
+  jsonRequest,
+  type ActivationChannel,
+  type BaseCurrencyMode,
+  type BotConfigResponse,
+  type BotConfigUpdatePayload,
+  type BotItem,
+  type BotSetupStatus,
+  type BotStatus,
+  type CompletionTemplatePair,
+  type SupplierProviderType,
+  type SupplierSourceItem,
+} from "@/lib/admin-api"
 
-export type SupplierSource = {
-  id: string
-  name: string
-  apiUrl: string
-  apiKey: string
-  status: "connected" | "syncing"
-  balanceVnd: number
-  catalogCount: number
-  lastSyncedAt: string
-}
-
-export type ActivationChannel = "email" | "phone" | "custom"
-
-export type CompletionTemplatePair = {
-  vi: string
-  en: string
-}
-
-export type BaseCurrencyMode = "locale_default" | "usd_only"
+export type { ActivationChannel, BaseCurrencyMode, CompletionTemplatePair }
 
 export type TelegramVerificationState = "unverified" | "verified" | "invalid"
 
-export type BotConfigState = {
-  botToken: string
+export type BotConfigDraft = {
+  pendingBotToken: string
   ownerTelegramUserId: string
   markupPercent: string
-  telegramVerified: TelegramVerificationState
-  sources: SupplierSource[]
   channelLink: string
   topicId: string
   chatIdOrUsername: string
@@ -79,12 +74,10 @@ export const DEFAULT_COMPLETION_TEMPLATES: Record<ActivationChannel, CompletionT
   },
 }
 
-export const DEFAULT_BOT_CONFIG: BotConfigState = {
-  botToken: "",
+const DEFAULT_BOT_DRAFT: BotConfigDraft = {
+  pendingBotToken: "",
   ownerTelegramUserId: "",
   markupPercent: "",
-  telegramVerified: "unverified",
-  sources: [],
   channelLink: "",
   topicId: "",
   chatIdOrUsername: "",
@@ -95,19 +88,15 @@ export const DEFAULT_BOT_CONFIG: BotConfigState = {
   ownerOrderAlerts: true,
   showApiKeyButton: true,
   baseCurrency: "locale_default",
-  shopName: "My TeleBot Shop",
+  shopName: "",
   bannerDataUrl: null,
   bannerFileName: null,
-  telegramSupport: "@support_shop",
+  telegramSupport: "",
   zaloSupport: "",
-  tagline: "Premium digital accounts & instant activation",
+  tagline: "",
   customSupportMessage: "",
   completionTemplates: DEFAULT_COMPLETION_TEMPLATES,
 }
-
-const LEGACY_STORAGE_KEY = "telebot_bot_config_v1"
-const STORAGE_KEY_PREFIX = "telebot_bot_config_v2"
-const TELEGRAM_TOKEN_REGEX = /^\d+:[A-Za-z0-9_-]{20,}$/
 
 export function calculateResellerPrice(sourcePriceVnd: number, markupPercent: string): number {
   const trimmed = markupPercent.trim()
@@ -124,10 +113,9 @@ export function calculateResellerPrice(sourcePriceVnd: number, markupPercent: st
   return Math.floor((raw + 500) / 1000) * 1000
 }
 
-function cloneDefaultConfig(): BotConfigState {
+function cloneDefaultDraft(): BotConfigDraft {
   return {
-    ...DEFAULT_BOT_CONFIG,
-    sources: [],
+    ...DEFAULT_BOT_DRAFT,
     completionTemplates: {
       email: { ...DEFAULT_COMPLETION_TEMPLATES.email },
       phone: { ...DEFAULT_COMPLETION_TEMPLATES.phone },
@@ -136,104 +124,82 @@ function cloneDefaultConfig(): BotConfigState {
   }
 }
 
-function mergeStoredConfig(raw: unknown): BotConfigState {
-  const base = cloneDefaultConfig()
-  if (typeof raw !== "object" || raw === null) return base
-
-  const record = raw as Partial<BotConfigState>
-  const templates = record.completionTemplates
-
+function draftFromResponse(config: BotConfigResponse): BotConfigDraft {
   return {
-    ...base,
-    ...record,
-    sources: Array.isArray(record.sources)
-      ? record.sources.map((source) => ({
-          ...source,
-          status: "connected" as const,
-        }))
-      : base.sources,
+    pendingBotToken: "",
+    ownerTelegramUserId: config.owner_telegram_id !== null ? String(config.owner_telegram_id) : "",
+    markupPercent:
+      config.settings.markup_percent !== null ? String(config.settings.markup_percent) : "",
+    channelLink: config.settings.channel_link,
+    topicId: config.settings.topic_id,
+    chatIdOrUsername: config.settings.chat_id_or_username,
+    syncSourceNotifications: config.settings.sync_source_notifications,
+    requireChannelJoin: config.settings.require_channel_join,
+    restockNotifications: config.settings.restock_notifications,
+    broadcastMirroring: config.settings.broadcast_mirroring,
+    ownerOrderAlerts: config.settings.owner_order_alerts,
+    showApiKeyButton: config.settings.show_api_key_button,
+    baseCurrency: config.settings.base_currency,
+    shopName: config.settings.shop_name,
+    bannerDataUrl: config.settings.banner_data_url,
+    bannerFileName: config.settings.banner_file_name,
+    telegramSupport: config.settings.telegram_support,
+    zaloSupport: config.settings.zalo_support,
+    tagline: config.settings.tagline,
+    customSupportMessage: config.settings.custom_support_message,
     completionTemplates: {
-      email: {
-        vi: templates?.email?.vi ?? base.completionTemplates.email.vi,
-        en: templates?.email?.en ?? base.completionTemplates.email.en,
-      },
-      phone: {
-        vi: templates?.phone?.vi ?? base.completionTemplates.phone.vi,
-        en: templates?.phone?.en ?? base.completionTemplates.phone.en,
-      },
-      custom: {
-        vi: templates?.custom?.vi ?? base.completionTemplates.custom.vi,
-        en: templates?.custom?.en ?? base.completionTemplates.custom.en,
-      },
+      email: { ...config.settings.completion_templates.email },
+      phone: { ...config.settings.completion_templates.phone },
+      custom: { ...config.settings.completion_templates.custom },
     },
   }
 }
 
-function withoutCredentials(config: BotConfigState): BotConfigState {
-  return {
-    ...config,
-    botToken: "",
-    telegramVerified: "unverified",
-    sources: config.sources.map((source) => ({ ...source, apiKey: "" })),
-  }
-}
-
-function readStoredConfig(storageKey: string): BotConfigState {
-  try {
-    window.localStorage.removeItem(LEGACY_STORAGE_KEY)
-    const raw = window.localStorage.getItem(storageKey)
-    if (!raw) return cloneDefaultConfig()
-    const config = withoutCredentials(mergeStoredConfig(JSON.parse(raw)))
-    window.localStorage.setItem(storageKey, JSON.stringify(config))
-    return config
-  } catch {
-    try {
-      window.localStorage.removeItem(storageKey)
-    } catch {
-      // Ignore private browsing storage errors.
-    }
-    return cloneDefaultConfig()
-  }
-}
-
-function writeStoredConfig(storageKey: string, config: BotConfigState): void {
-  try {
-    window.localStorage.setItem(storageKey, JSON.stringify(withoutCredentials(config)))
-  } catch {
-    // Ignore storage quota or private browsing errors in frontend preview.
-  }
-}
-
-function createSourceId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID()
-  }
-  return `src_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-}
-
 type BotConfigContextValue = {
-  state: BotConfigState
-  hydrated: boolean
+  botId: number | null
+  botName: string
+  botSlug: string
+  botStatus: BotStatus
+  hasToken: boolean
+  tokenMasked: string | null
+  isVerified: boolean
+  telegramUsername: string | null
+  telegramVerification: TelegramVerificationState
+  sources: SupplierSourceItem[]
+  setup: BotSetupStatus | null
+  state: BotConfigDraft
+  loading: boolean
+  loadError: string | null
+  saving: boolean
+  verifying: boolean
+  resetting: boolean
+  activating: boolean
   isDirty: boolean
-  updateField: <K extends keyof BotConfigState>(key: K, value: BotConfigState[K]) => void
+  reload: () => Promise<void>
+  updateField: <K extends keyof BotConfigDraft>(key: K, value: BotConfigDraft[K]) => void
   updateTemplate: (channel: ActivationChannel, lang: "vi" | "en", value: string) => void
   resetTemplates: () => void
-  addSource: (input: { name: string; apiUrl: string; apiKey: string }) => void
-  syncSource: (id: string) => void
-  removeSource: (id: string) => void
-  testTelegramConnection: () => void
-  saveConfig: () => void
-  resetDefaults: () => void
+  addSource: (input: {
+    name: string
+    providerType: SupplierProviderType
+    apiUrl: string
+    apiKey: string
+  }) => Promise<void>
+  removeSource: (id: number) => Promise<void>
+  testTelegramConnection: () => Promise<void>
+  saveConfig: () => Promise<boolean>
+  resetDefaults: () => Promise<void>
+  activateBot: () => Promise<void>
 }
 
 const BotConfigContext = createContext<BotConfigContextValue | null>(null)
 
 export function BotConfigProvider({ children }: { children: ReactNode }) {
   const { user, activeBotId } = useAdminSession()
-  const storageKey = `${STORAGE_KEY_PREFIX}:${user.id}:${activeBotId ?? "none"}`
+  const scopeKey = `${user.id}:${activeBotId ?? "none"}`
 
   return (
-    <ScopedBotConfigProvider key={storageKey} storageKey={storageKey}>
+    <ScopedBotConfigProvider key={scopeKey} botId={activeBotId}>
       {children}
     </ScopedBotConfigProvider>
   )
@@ -241,44 +207,88 @@ export function BotConfigProvider({ children }: { children: ReactNode }) {
 
 function ScopedBotConfigProvider({
   children,
-  storageKey,
+  botId,
 }: {
   children: ReactNode
-  storageKey: string
+  botId: number | null
 }) {
-  const { locale, t } = useLocale()
-  const [state, setState] = useState<BotConfigState>(() => cloneDefaultConfig())
-  const [savedJson, setSavedJson] = useState<string>(() => JSON.stringify(cloneDefaultConfig()))
-  const [hydrated, setHydrated] = useState(false)
-  const syncTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+  const router = useRouter()
+  const { t } = useLocale()
+  const { refreshSession } = useAdminSession()
+
+  const [serverConfig, setServerConfig] = useState<BotConfigResponse | null>(null)
+  const [state, setState] = useState<BotConfigDraft>(() => cloneDefaultDraft())
+  const [savedJson, setSavedJson] = useState<string>(() => JSON.stringify(cloneDefaultDraft()))
+  const [loading, setLoading] = useState<boolean>(botId !== null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [refreshTick, setRefreshTick] = useState(0)
+  const [saving, setSaving] = useState(false)
+  const [verifying, setVerifying] = useState(false)
+  const [resetting, setResetting] = useState(false)
+  const [activating, setActivating] = useState(false)
+  const [verificationFailed, setVerificationFailed] = useState(false)
+
+  const applyFullResponse = useCallback((config: BotConfigResponse) => {
+    const nextDraft = draftFromResponse(config)
+    setServerConfig(config)
+    setState(nextDraft)
+    setSavedJson(JSON.stringify(nextDraft))
+    setVerificationFailed(false)
+  }, [])
 
   useEffect(() => {
-    const timers = syncTimersRef.current
-    const frameId = window.requestAnimationFrame(() => {
-      const loaded = readStoredConfig(storageKey)
-      setState(loaded)
-      setSavedJson(JSON.stringify(loaded))
-      setHydrated(true)
-    })
+    if (botId === null) return
 
-    return () => {
-      window.cancelAnimationFrame(frameId)
-      timers.forEach((timer) => clearTimeout(timer))
-      timers.clear()
+    const controller = new AbortController()
+    async function load() {
+      try {
+        const config = await adminRequestForBot<BotConfigResponse>(botId, `/bots/${botId}/config`, {
+          signal: controller.signal,
+        })
+        if (controller.signal.aborted) return
+        applyFullResponse(config)
+        setLoadError(null)
+        setLoading(false)
+      } catch (error) {
+        if (controller.signal.aborted) return
+        if (error instanceof AdminApiError && error.status === 401) {
+          router.replace("/login")
+          return
+        }
+        setLoadError(adminErrorText(error, t))
+        setLoading(false)
+      }
     }
-  }, [storageKey])
+    void load()
+    return () => controller.abort()
+  }, [applyFullResponse, botId, refreshTick, router, t])
+
+  const reload = useCallback(async () => {
+    if (botId === null) return
+    setLoading(true)
+    setLoadError(null)
+    setRefreshTick((tick) => tick + 1)
+  }, [botId])
+
+  const refreshServerSnapshotOnly = useCallback(async () => {
+    if (botId === null) return
+    const config = await adminRequestForBot<BotConfigResponse>(botId, `/bots/${botId}/config`)
+    setServerConfig(config)
+  }, [botId])
 
   const isDirty = useMemo(() => JSON.stringify(state) !== savedJson, [state, savedJson])
 
   const updateField = useCallback(
-    <K extends keyof BotConfigState>(key: K, value: BotConfigState[K]) => {
+    <K extends keyof BotConfigDraft>(key: K, value: BotConfigDraft[K]) => {
+      if (key === "pendingBotToken") {
+        setVerificationFailed(false)
+      }
       setState((prev) => ({
         ...prev,
         [key]: value,
-        ...(key === "botToken" ? { telegramVerified: "unverified" as const } : {}),
       }))
     },
-    []
+    [],
   )
 
   const updateTemplate = useCallback(
@@ -294,7 +304,7 @@ function ScopedBotConfigProvider({
         },
       }))
     },
-    []
+    [],
   )
 
   const resetTemplates = useCallback(() => {
@@ -309,141 +319,321 @@ function ScopedBotConfigProvider({
     toast.success(t("botConfig.templatesRestored"))
   }, [t])
 
-  const addSource = useCallback((input: { name: string; apiUrl: string; apiKey: string }) => {
-    const newSource: SupplierSource = {
-      id: createSourceId(),
-      name: input.name.trim(),
-      apiUrl: input.apiUrl.trim(),
-      apiKey: input.apiKey.trim(),
-      status: "connected",
-      balanceVnd: 1_250_000,
-      catalogCount: 24,
-      lastSyncedAt: "Just now",
+  const saveConfig = useCallback(async (): Promise<boolean> => {
+    if (botId === null) {
+      toast.error(t("api.botRequired"))
+      return false
     }
 
-    setState((prev) => ({
-      ...prev,
-      sources: [...prev.sources, newSource],
-    }))
-    toast.success(t("botConfig.sourceAdded", { name: newSource.name }))
-  }, [t])
-
-  const syncSource = useCallback((id: string) => {
-    const existingTimer = syncTimersRef.current.get(id)
-    if (existingTimer) {
-      clearTimeout(existingTimer)
+    const trimmedOwnerId = state.ownerTelegramUserId.trim()
+    let ownerTelegramId: number | null = null
+    if (trimmedOwnerId) {
+      if (!/^[1-9]\d*$/.test(trimmedOwnerId) || !Number.isSafeInteger(Number(trimmedOwnerId))) {
+        toast.error(t("botConfig.invalidOwnerId"))
+        return false
+      }
+      ownerTelegramId = Number(trimmedOwnerId)
     }
 
-    let sourceName = t("botSource.supplierSource")
-    setState((prev) => ({
-      ...prev,
-      sources: prev.sources.map((source) => {
-        if (source.id !== id) return source
-        sourceName = source.name
-        return { ...source, status: "syncing" }
-      }),
-    }))
-
-    const timer = setTimeout(() => {
-      syncTimersRef.current.delete(id)
-      const nowTime = new Date().toLocaleTimeString(localeTag(locale), {
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        hour12: false,
-      })
-
-      setState((prev) => ({
-        ...prev,
-        sources: prev.sources.map((source) =>
-          source.id === id ? { ...source, status: "connected", lastSyncedAt: nowTime } : source
-        ),
-      }))
-      toast.success(t("botConfig.syncedSource", { name: sourceName, time: nowTime }))
-    }, 450)
-
-    syncTimersRef.current.set(id, timer)
-  }, [locale, t])
-
-  const removeSource = useCallback((id: string) => {
-    const existingTimer = syncTimersRef.current.get(id)
-    if (existingTimer) {
-      clearTimeout(existingTimer)
-      syncTimersRef.current.delete(id)
+    const trimmedMarkup = state.markupPercent.trim()
+    let markupPercent: number | null = null
+    if (trimmedMarkup) {
+      if (!/^\d+$/.test(trimmedMarkup)) {
+        toast.error(t("botConfig.invalidMarkup"))
+        return false
+      }
+      const parsedMarkup = Number(trimmedMarkup)
+      if (!Number.isInteger(parsedMarkup) || parsedMarkup < 0 || parsedMarkup > 1000) {
+        toast.error(t("botConfig.invalidMarkup"))
+        return false
+      }
+      markupPercent = parsedMarkup
     }
 
-    let removedName = t("botSource.supplierSource")
-    setState((prev) => ({
-      ...prev,
-      sources: prev.sources.filter((source) => {
-        if (source.id === id) {
-          removedName = source.name
-          return false
-        }
-        return true
-      }),
-    }))
-    toast.success(t("botConfig.sourceRemoved", { name: removedName }))
-  }, [t])
+    const trimmedShopName = state.shopName.trim()
+    if (!trimmedShopName) {
+      toast.error(t("shopContent.nameRequired"))
+      return false
+    }
 
-  const testTelegramConnection = useCallback(() => {
-    const trimmed = state.botToken.trim()
-    if (TELEGRAM_TOKEN_REGEX.test(trimmed)) {
-      setState((prev) => ({ ...prev, telegramVerified: "verified" }))
-      toast.success(t("botConfig.tokenVerified"))
+    const trimmedZalo = state.zaloSupport.trim()
+    if (trimmedZalo && !/^\d{10}$/.test(trimmedZalo)) {
+      toast.error(t("shopContent.invalidZaloPhone"))
+      return false
+    }
+
+    const trimmedToken = state.pendingBotToken.trim()
+    const payload: BotConfigUpdatePayload = {
+      owner_telegram_id: ownerTelegramId,
+      bot_token: trimmedToken || null,
+      shop_name: trimmedShopName,
+      tagline: state.tagline,
+      banner_data_url: state.bannerDataUrl,
+      banner_file_name: state.bannerFileName,
+      telegram_support: state.telegramSupport,
+      zalo_support: trimmedZalo,
+      custom_support_message: state.customSupportMessage,
+      channel_link: state.channelLink,
+      topic_id: state.topicId,
+      chat_id_or_username: state.chatIdOrUsername,
+      markup_percent: markupPercent,
+      base_currency: state.baseCurrency,
+      sync_source_notifications: state.syncSourceNotifications,
+      require_channel_join: state.requireChannelJoin,
+      restock_notifications: state.restockNotifications,
+      broadcast_mirroring: state.broadcastMirroring,
+      owner_order_alerts: state.ownerOrderAlerts,
+      show_api_key_button: state.showApiKeyButton,
+      completion_templates: {
+        email: { ...state.completionTemplates.email },
+        phone: { ...state.completionTemplates.phone },
+        custom: { ...state.completionTemplates.custom },
+      },
+    }
+
+    setSaving(true)
+    try {
+      const updated = await adminRequestForBot<BotConfigResponse>(
+        botId,
+        `/bots/${botId}/config`,
+        jsonRequest("PUT", payload),
+      )
+      applyFullResponse(updated)
+      await refreshSession()
+      toast.success(t("botConfig.saved"))
+      return true
+    } catch (error) {
+      if (error instanceof AdminApiError && error.status === 401) {
+        router.replace("/login")
+        return false
+      }
+      toast.error(adminErrorText(error, t))
+      return false
+    } finally {
+      setSaving(false)
+    }
+  }, [applyFullResponse, botId, refreshSession, router, state, t])
+
+  const testTelegramConnection = useCallback(async () => {
+    if (botId === null) {
+      toast.error(t("api.botRequired"))
       return
     }
 
-    setState((prev) => ({ ...prev, telegramVerified: "invalid" }))
-    toast.error(t("botConfig.tokenInvalid"))
-  }, [state.botToken, t])
+    const trimmedToken = state.pendingBotToken.trim()
+    const hasSavedToken = serverConfig?.has_token ?? false
+    if (!trimmedToken && !hasSavedToken) {
+      setVerificationFailed(true)
+      toast.error(t("api.botTokenMissing"))
+      return
+    }
 
-  const saveConfig = useCallback(() => {
-    writeStoredConfig(storageKey, state)
-    setSavedJson(JSON.stringify(state))
-    toast.success(t("botConfig.savedLocally"))
-  }, [state, storageKey, t])
+    setVerifying(true)
+    setVerificationFailed(false)
+    try {
+      const verifiedBot = await adminRequestForBot<BotItem>(
+        botId,
+        `/bots/${botId}/verify-token`,
+        jsonRequest("POST", trimmedToken ? { bot_token: trimmedToken } : {}),
+      )
+      await refreshServerSnapshotOnly()
+      setState((prev) => ({ ...prev, pendingBotToken: "" }))
+      await refreshSession()
+      if (verifiedBot.telegram_username) {
+        toast.success(t("botConfig.tokenVerifiedAs", { username: verifiedBot.telegram_username }))
+      } else {
+        toast.success(t("botConfig.tokenVerified"))
+      }
+    } catch (error) {
+      if (error instanceof AdminApiError && error.status === 401) {
+        router.replace("/login")
+        return
+      }
+      setVerificationFailed(true)
+      toast.error(adminErrorText(error, t))
+    } finally {
+      setVerifying(false)
+    }
+  }, [
+    botId,
+    refreshServerSnapshotOnly,
+    refreshSession,
+    router,
+    serverConfig?.has_token,
+    state.pendingBotToken,
+    t,
+  ])
 
-  const resetDefaults = useCallback(() => {
-    syncTimersRef.current.forEach((timer) => clearTimeout(timer))
-    syncTimersRef.current.clear()
+  const addSource = useCallback(
+    async (input: {
+      name: string
+      providerType: SupplierProviderType
+      apiUrl: string
+      apiKey: string
+    }) => {
+      if (botId === null) {
+        throw new Error("No active bot selected")
+      }
 
-    const freshDefaults = cloneDefaultConfig()
-    setState(freshDefaults)
-    writeStoredConfig(storageKey, freshDefaults)
-    setSavedJson(JSON.stringify(freshDefaults))
-    toast.success(t("botConfig.resetLocally"))
-  }, [storageKey, t])
+      try {
+        const created = await adminRequestForBot<SupplierSourceItem>(
+          botId,
+          `/bots/${botId}/sources`,
+          jsonRequest("POST", {
+            name: input.name.trim(),
+            provider_type: input.providerType,
+            api_url: input.apiUrl.trim(),
+            api_key: input.apiKey.trim(),
+          }),
+        )
+        await refreshServerSnapshotOnly()
+        await refreshSession()
+        toast.success(t("botConfig.sourceAdded", { name: created.name }))
+      } catch (error) {
+        if (error instanceof AdminApiError && error.status === 401) {
+          router.replace("/login")
+          return
+        }
+        throw error
+      }
+    },
+    [botId, refreshServerSnapshotOnly, refreshSession, router, t],
+  )
+
+  const removeSource = useCallback(
+    async (id: number) => {
+      if (botId === null) return
+      const existing = serverConfig?.sources.find((source) => source.id === id)
+      const removedName = existing?.name ?? t("botSource.supplierSource")
+
+      try {
+        await adminRequestForBot<void>(botId, `/bots/${botId}/sources/${id}`, {
+          method: "DELETE",
+        })
+        await refreshServerSnapshotOnly()
+        await refreshSession()
+        toast.success(t("botConfig.sourceRemoved", { name: removedName }))
+      } catch (error) {
+        if (error instanceof AdminApiError && error.status === 401) {
+          router.replace("/login")
+          return
+        }
+        toast.error(adminErrorText(error, t))
+      }
+    },
+    [botId, refreshServerSnapshotOnly, refreshSession, router, serverConfig?.sources, t],
+  )
+
+  const resetDefaults = useCallback(async () => {
+    if (botId === null) return
+
+    setResetting(true)
+    try {
+      const updated = await adminRequestForBot<BotConfigResponse>(
+        botId,
+        `/bots/${botId}/config/reset`,
+        { method: "POST" },
+      )
+      applyFullResponse(updated)
+      await refreshSession()
+      toast.success(t("botConfig.resetSuccess"))
+    } catch (error) {
+      if (error instanceof AdminApiError && error.status === 401) {
+        router.replace("/login")
+        return
+      }
+      toast.error(adminErrorText(error, t))
+    } finally {
+      setResetting(false)
+    }
+  }, [applyFullResponse, botId, refreshSession, router, t])
+
+  const activateBot = useCallback(async () => {
+    if (botId === null) return
+
+    setActivating(true)
+    try {
+      const updated = await adminRequestForBot<BotConfigResponse>(
+        botId,
+        `/bots/${botId}/activate`,
+        { method: "POST" },
+      )
+      setServerConfig(updated)
+      await refreshSession()
+      toast.success(t("setup.activatedToast"))
+    } catch (error) {
+      if (error instanceof AdminApiError && error.status === 401) {
+        router.replace("/login")
+        return
+      }
+      toast.error(adminErrorText(error, t))
+    } finally {
+      setActivating(false)
+    }
+  }, [botId, refreshSession, router, t])
+
+  const telegramVerification: TelegramVerificationState = useMemo(() => {
+    if (verificationFailed) return "invalid"
+    if (state.pendingBotToken.trim()) return "unverified"
+    if (serverConfig?.is_verified) return "verified"
+    return "unverified"
+  }, [serverConfig?.is_verified, state.pendingBotToken, verificationFailed])
 
   const value = useMemo<BotConfigContextValue>(
     () => ({
+      botId,
+      botName: serverConfig?.name ?? "",
+      botSlug: serverConfig?.slug ?? "",
+      botStatus: serverConfig?.status ?? "draft",
+      hasToken: serverConfig?.has_token ?? false,
+      tokenMasked: serverConfig?.token_masked ?? null,
+      isVerified: serverConfig?.is_verified ?? false,
+      telegramUsername: serverConfig?.telegram_username ?? null,
+      telegramVerification,
+      sources: serverConfig?.sources ?? [],
+      setup: serverConfig?.setup ?? null,
       state,
-      hydrated,
+      loading,
+      loadError,
+      saving,
+      verifying,
+      resetting,
+      activating,
       isDirty,
+      reload,
       updateField,
       updateTemplate,
       resetTemplates,
       addSource,
-      syncSource,
       removeSource,
       testTelegramConnection,
       saveConfig,
       resetDefaults,
+      activateBot,
     }),
     [
+      botId,
+      serverConfig,
+      telegramVerification,
       state,
-      hydrated,
+      loading,
+      loadError,
+      saving,
+      verifying,
+      resetting,
+      activating,
       isDirty,
+      reload,
       updateField,
       updateTemplate,
       resetTemplates,
       addSource,
-      syncSource,
       removeSource,
       testTelegramConnection,
       saveConfig,
       resetDefaults,
-    ]
+      activateBot,
+    ],
   )
 
   return <BotConfigContext.Provider value={value}>{children}</BotConfigContext.Provider>

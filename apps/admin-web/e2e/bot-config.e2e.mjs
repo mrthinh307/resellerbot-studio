@@ -1,11 +1,13 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
+import crypto from "node:crypto"
 import fs from "node:fs"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { chromium } from "playwright-core"
+import { checkBotSwitcher } from "./bot-switcher-checks.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const WEB_ROOT = path.resolve(__dirname, "..")
@@ -16,6 +18,8 @@ const NEXT_BIN = path.join(WEB_ROOT, "node_modules", "next", "dist", "bin", "nex
 const TEST_EMAIL = "owner@e2e.test"
 const TEST_PASSWORD = "e2e-owner-password"
 const DIST_DIR = ".next-e2e-botconfig"
+const TINY_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
 function findChromeExecutable() {
   const candidates = [
@@ -77,12 +81,15 @@ async function saveScreenshot(page, name) {
   const dir = process.env.E2E_SCREENSHOT_DIR
   if (!dir) return
   fs.mkdirSync(dir, { recursive: true })
-  await page.screenshot({ path: path.join(dir, name), fullPage: false })
+  await page.screenshot({ path: path.join(dir, name), fullPage: false, animations: "disabled" })
 }
 
 async function main() {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "telebot-e2e-botconfig-"))
   const dbPath = path.join(tempDir, "e2e.db").replace(/\\/g, "/")
+  const fernetKey =
+    process.env.APP_ENCRYPTION_KEY ||
+    crypto.randomBytes(32).toString("base64").replace(/\+/g, "-").replace(/\//g, "_")
   const apiPort = await getFreePort()
   const webPort = await getFreePort()
   const apiOrigin = `http://127.0.0.1:${apiPort}`
@@ -111,7 +118,7 @@ async function main() {
         "utf8",
         "-m",
         "uvicorn",
-        "telebot_studio.admin_api.app:create_default_app",
+        "tests.e2e_app_factory:create_e2e_app",
         "--factory",
         "--host",
         "127.0.0.1",
@@ -123,11 +130,13 @@ async function main() {
         cwd: REPO_ROOT,
         env: {
           ...process.env,
+          PYTHONPATH: path.join(REPO_ROOT, "apps", "platform-backend"),
           DATABASE_URL: `sqlite+aiosqlite:///${dbPath}`,
           OWNER_TELEGRAM_ID: "9999",
           ADMIN_EMAIL: TEST_EMAIL,
           ADMIN_PASSWORD_HASH: passwordHash,
           ADMIN_WEB_ORIGIN: webOrigin,
+          APP_ENCRYPTION_KEY: fernetKey,
         },
         stdio: ["ignore", "pipe", "pipe"],
       }
@@ -172,6 +181,7 @@ async function main() {
       viewport: { width: 1440, height: 900 },
       colorScheme: "dark",
     })
+    await context.addCookies([{ name: "admin_locale", value: "en", url: webOrigin }])
     const page = await context.newPage()
 
     const consoleErrors = []
@@ -193,9 +203,18 @@ async function main() {
     await page.fill("#email", TEST_EMAIL)
     await page.fill("#password", TEST_PASSWORD)
     await Promise.all([
-      page.waitForURL("**/dashboard/categories**"),
+      page.waitForURL("**/dashboard"),
       page.getByRole("button", { name: "Sign in" }).click(),
     ])
+
+    await checkBotSwitcher(page, saveScreenshot)
+    if (process.env.E2E_SWITCHER_ONLY === "1") {
+      assert.deepEqual(pageErrors, [], `Page errors:\n${pageErrors.join("\n")}`)
+      assert.deepEqual(httpErrors, [], `HTTP errors:\n${httpErrors.join("\n")}\nWeb logs:\n${webLogs}`)
+      assert.deepEqual(consoleErrors, [], `Console errors:\n${consoleErrors.join("\n")}`)
+      console.log("E2E Bot Switcher passed: original UI, search, keyboard, switching, mobile and Vietnamese.")
+      return
+    }
 
     // 2. Open collapsible "Bot Config" in sidebar and navigate to "Bot & Source"
     const botConfigTrigger = page.getByRole("button", { name: "Bot Config", exact: true })
@@ -210,21 +229,31 @@ async function main() {
     await page.getByRole("heading", { name: "Bot Configuration" }).waitFor()
     await page.locator("#bot-token").waitFor()
 
-    // 3. Test BOT_TOKEN toggle, Test Telegram, and Markup live pricing preview
+    // 3. Test BOT_TOKEN toggle, live backend verify-token, and assert zero legacy localStorage keys
     await page.fill("#bot-token", "123456789:AAH_test_valid_bot_token_value")
     assert.equal(await page.getAttribute("#bot-token", "type"), "password")
     await page.getByRole("button", { name: "Show BOT_TOKEN" }).click()
     assert.equal(await page.getAttribute("#bot-token", "type"), "text")
     await page.getByRole("button", { name: "Test Telegram" }).click()
-    await page.getByText("Telegram bot token format verified (frontend preview).").last().waitFor()
-    await page.getByText("Verified", { exact: true }).waitFor()
+    await page.getByText("Verified @e2e_verified_bot via Telegram Bot API.").last().waitFor()
+    await page.getByText("@e2e_verified_bot").first().waitFor()
+    await page.getByText(/Verified\s*@e2e_verified_bot/).first().waitFor()
+
+    const legacyKeys = await page.evaluate(() =>
+      Object.keys(window.localStorage).filter(
+        (key) => key === "telebot_bot_config_v1" || key.startsWith("telebot_bot_config_v2:")
+      )
+    )
+    assert.deepEqual(legacyKeys, [], `Unexpected legacy localStorage keys: ${legacyKeys.join(", ")}`)
 
     await page.fill("#owner-telegram-id", "555666777")
     await page.fill("#markup-percent", "15")
-    await page.getByText(/115\.000 VND selling/).waitFor()
+    await page.getByText(/115[,.]000 VND selling/).waitFor()
 
-    // 4. Connect Supplier Source via Sheet + Sync
+    // 4. Connect Supplier Source via Sheet (persisted to DB with masked key)
     await page.getByRole("button", { name: "Connect source" }).click()
+    await page.locator("#source-provider-type").click()
+    await page.getByRole("option", { name: "Canboso v2 API" }).click()
     await page.fill("#source-name", "Supplier Master")
     await page.fill("#source-api-url", "https://master.supplier.example")
     await page.fill("#source-api-key", "sk_live_demo_9988")
@@ -232,9 +261,14 @@ async function main() {
     await page.getByRole("dialog").waitFor({ state: "detached" })
     await page.getByText("Supplier Master", { exact: true }).waitFor()
     await page.getByText("1 connected", { exact: true }).waitFor()
+    const bodyAfterConnect = await page.locator("body").innerText()
+    assert(
+      !bodyAfterConnect.includes("sk_live_demo_9988"),
+      "Raw supplier API key must never be rendered in the UI"
+    )
     await saveScreenshot(page, "bc-01-bot-source-top.png")
 
-    // 5. Channel, switches, and Base Currency radio group
+    // 5. Channel, switches, and Base Currency radio group -> save & reload from DB
     await page.fill("#channel-link", "https://t.me/mmo_ai_free_today")
     await page.fill("#topic-id", "12")
     await page.fill("#chat-id", "@mmo_ai_free_today")
@@ -245,13 +279,21 @@ async function main() {
     await page.waitForTimeout(200)
     await saveScreenshot(page, "bc-02-bot-source-bottom.png")
 
-    // Save config and verify persistence across reload
     await page.getByRole("button", { name: "Save configuration" }).click()
-    await page.getByText("Bot configuration saved locally (frontend preview).").last().waitFor()
+    await page.getByText("Bot configuration saved.").last().waitFor()
     await page.reload({ waitUntil: "networkidle" })
+    await page.locator("#markup-percent").waitFor()
     assert.equal(await page.inputValue("#markup-percent"), "15")
+    assert.equal(await page.inputValue("#owner-telegram-id"), "555666777")
+    assert.equal(await page.inputValue("#channel-link"), "https://t.me/mmo_ai_free_today")
     await page.getByText("Supplier Master", { exact: true }).waitFor()
     await page.getByText("USD only", { exact: true }).waitFor()
+    await page.getByText("@e2e_verified_bot").first().waitFor()
+    const bodyAfterReload = await page.locator("body").innerText()
+    assert(
+      !bodyAfterReload.includes("sk_live_demo_9988"),
+      "Raw supplier API key must never be rendered after reload"
+    )
 
     // 6. Collapse sidebar to icons (sidebar-07) and use dropdown menu to switch to Shop & Content
     await page.evaluate(() => window.scrollTo(0, 0))
@@ -279,8 +321,19 @@ async function main() {
       return el?.getAttribute("data-state") === "expanded"
     })
 
-    // 7. Shop & Content interactions: Shop name, Tagline Bold + Emoji, Templates Tabs & Variables
+    // 7. Shop & Content: upload banner, shop name, support, tagline + emoji, completion template -> save & reload
+    await page.locator('input[type="file"]').setInputFiles({
+      name: "banner.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(TINY_PNG_BASE64, "base64"),
+    })
+    await page.getByAltText("Shop banner preview").waitFor()
+
     await page.fill("#shop-name", "DEMO SHOP VIP")
+    await page.fill("#telegram-support", "@demo_support")
+    await page.fill("#zalo-support", "09091234")
+    await page.getByRole("button", { name: "Save changes" }).click()
+    await page.getByText("Zalo support must be a 10-digit phone number.").waitFor()
     await page.fill("#zalo-support", "0909123456")
     await page.fill("#shop-tagline", "Fast digital delivery ")
     await page.getByRole("button", { name: "Insert emoji into Tagline" }).click()
@@ -300,13 +353,44 @@ async function main() {
     await saveScreenshot(page, "bc-05-shop-templates.png")
 
     await page.getByRole("button", { name: "Save changes" }).click()
-    await page.getByText("Bot configuration saved locally (frontend preview).").last().waitFor()
+    await page.getByText("Bot configuration saved.").last().waitFor()
 
-    assert.deepEqual(consoleErrors, [], `Console errors:\n${consoleErrors.join("\n")}`)
+    await page.reload({ waitUntil: "networkidle" })
+    await page.locator("#shop-name").waitFor()
+    assert.equal(await page.inputValue("#shop-name"), "DEMO SHOP VIP")
+    assert.equal(await page.inputValue("#telegram-support"), "@demo_support")
+    assert.equal(await page.inputValue("#zalo-support"), "0909123456")
+    assert.equal(await page.inputValue("#shop-tagline"), "Fast digital delivery 🚀")
+    await page.getByAltText("Shop banner preview").waitFor()
+    await page.getByText("banner.png", { exact: true }).waitFor()
+    await page.getByRole("tab", { name: "Phone number" }).click()
+    assert((await page.inputValue("#template-phone-vi")).includes("{order_code}"))
+
+    // 8. Verify Setup Guide progress badge in sidebar ("4/5") and navigate to /dashboard/setup
+    await page.evaluate(() => window.scrollTo(0, 0))
+    const setupBadge = page.locator('[data-slot="setup-progress-badge"]')
+    await setupBadge.waitFor()
+    assert.equal(await setupBadge.innerText(), "4/5")
+    await Promise.all([
+      page.waitForURL("**/dashboard/setup**"),
+      page.getByRole("link", { name: "Setup Guide", exact: true }).click(),
+    ])
+    await page.getByRole("heading", { name: "Bot Setup Guide (A–Z)" }).waitFor()
+    for (const stepKey of ["bot_token", "shop_branding", "pricing_or_source", "activate"]) {
+      const stepCard = page.locator(`[data-step-key="${stepKey}"]`)
+      await stepCard.waitFor()
+      assert.equal(
+        await stepCard.getAttribute("data-completed"),
+        "true",
+        `Expected setup step "${stepKey}" to be completed`
+      )
+    }
+
+    assert.deepEqual(consoleErrors, [], `Console errors:\n${consoleErrors.join("\n")}\nHTTP errors:\n${httpErrors.join("\n")}`)
     assert.deepEqual(pageErrors, [], `Page errors:\n${pageErrors.join("\n")}`)
     assert.deepEqual(httpErrors, [], `HTTP errors:\n${httpErrors.join("\n")}`)
 
-    console.log("E2E Bot Config verification passed: sidebar-07 icon collapse, Bot & Source, Shop & Content, Emoji Picker, persistence.")
+    console.log("E2E Bot Config verification passed: DB persistence, verify-token, supplier source, banner upload, setup guide.")
   } finally {
     if (browser) await browser.close().catch(() => {})
     killProcessTree(webProcess)
