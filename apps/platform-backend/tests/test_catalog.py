@@ -8,8 +8,10 @@ from db_helpers import prepare_test_database
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from telebot_studio.bot.context import BotContext
 from telebot_studio.bot.dispatcher import create_dispatcher
 from telebot_studio.bot.keyboards import CatalogAction, CatalogButton
+from telebot_studio.bot.localization import STORE_DISABLED_TEXT
 from telebot_studio.db.catalog import CatalogRepository
 from telebot_studio.db.engine import database_engine
 from telebot_studio.db.migrations import upgrade_database
@@ -25,7 +27,11 @@ class CatalogFlowTests(IsolatedAsyncioTestCase):
         self.sessions = async_sessionmaker(engine)
         self.users = AsyncMock(spec=LanguagePreferences)
         self.users.get_language.return_value = "vi"
-        self.dispatcher = create_dispatcher(self.users, CatalogRepository(self.sessions))
+        self.dispatcher = create_dispatcher(
+            self.users,
+            CatalogRepository(self.sessions),
+            bot_context=BotContext(bot_id=1, enabled_modules=("store",)),
+        )
 
         async with self.sessions.begin() as session:
             session.add_all(
@@ -162,6 +168,17 @@ class CatalogFlowTests(IsolatedAsyncioTestCase):
                 [answer] = await self.dispatch(data)
                 self.assertIsInstance(answer, AnswerCallbackQuery)
                 self.assertTrue(answer.show_alert)
+
+    async def test_catalog_rejects_requests_when_store_module_disabled(self) -> None:
+        self.dispatcher = create_dispatcher(
+            self.users,
+            CatalogRepository(self.sessions),
+            bot_context=BotContext(bot_id=1, enabled_modules=()),
+        )
+        [answer] = await self.dispatch("menu:shop")
+        self.assertIsInstance(answer, AnswerCallbackQuery)
+        self.assertTrue(answer.show_alert)
+        self.assertEqual(answer.text, STORE_DISABLED_TEXT["vi"])
 
     async def screen(self, data: str) -> EditMessageText:
         answer, edit = await self.dispatch(data)

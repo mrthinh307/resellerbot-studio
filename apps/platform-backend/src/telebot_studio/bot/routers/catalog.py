@@ -3,6 +3,7 @@ from aiogram.enums import ChatType
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
+from telebot_studio.bot.context import BotContext
 from telebot_studio.bot.keyboards import (
     PRODUCT_SHORTCUT_LABELS,
     CatalogAction,
@@ -11,7 +12,12 @@ from telebot_studio.bot.keyboards import (
     catalog_products_keyboard,
     language_keyboard,
 )
-from telebot_studio.bot.localization import CATALOG_TEXT, catalog_price, language_prompt
+from telebot_studio.bot.localization import (
+    CATALOG_TEXT,
+    STORE_DISABLED_TEXT,
+    catalog_price,
+    language_prompt,
+)
 from telebot_studio.bot.messages import edit_screen
 from telebot_studio.db.catalog import CatalogRepository
 from telebot_studio.user_language import SUPPORTED_LANGUAGES, LanguagePreferences
@@ -20,28 +26,45 @@ PAGE_SIZE = 8
 
 
 async def open_catalog(
-    message: Message, users: LanguagePreferences, catalog: CatalogRepository
+    message: Message,
+    users: LanguagePreferences,
+    catalog: CatalogRepository,
+    bot_context: BotContext,
 ) -> None:
     if message.from_user is None:
         return
     language = await users.get_language(message.from_user.id)
-    await _send_catalog_entry(message, catalog, language)
+    if not bot_context.has_module("store"):
+        resolved = language if language in SUPPORTED_LANGUAGES else "en"
+        await message.answer(STORE_DISABLED_TEXT[resolved])
+        return
+    await _send_catalog_entry(message, catalog, language, bot_context)
 
 
 async def open_catalog_from_menu(
-    callback: CallbackQuery, users: LanguagePreferences, catalog: CatalogRepository
+    callback: CallbackQuery,
+    users: LanguagePreferences,
+    catalog: CatalogRepository,
+    bot_context: BotContext,
 ) -> None:
+    language = await users.get_language(callback.from_user.id)
+    if not bot_context.has_module("store"):
+        resolved = language if language in SUPPORTED_LANGUAGES else "en"
+        await callback.answer(STORE_DISABLED_TEXT[resolved], show_alert=True)
+        return
     await callback.answer()
     if isinstance(callback.message, Message):
-        language = await users.get_language(callback.from_user.id)
-        await _send_catalog_entry(callback.message, catalog, language)
+        await _send_catalog_entry(callback.message, catalog, language, bot_context)
 
 
 async def _send_catalog_entry(
-    message: Message, catalog: CatalogRepository, language: str | None
+    message: Message,
+    catalog: CatalogRepository,
+    language: str | None,
+    bot_context: BotContext,
 ) -> None:
     if language is None or language not in SUPPORTED_LANGUAGES:
-        await message.answer(language_prompt(), reply_markup=language_keyboard())
+        await message.answer(language_prompt(bot_context), reply_markup=language_keyboard())
         return
 
     text, keyboard = await _categories_screen(catalog, language, page=0)
@@ -53,11 +76,16 @@ async def handle_catalog_button(
     users: LanguagePreferences,
     catalog: CatalogRepository,
     callback_data: CatalogButton,
+    bot_context: BotContext,
 ) -> None:
     language = await users.get_language(callback.from_user.id)
+    if not bot_context.has_module("store"):
+        resolved = language if language in SUPPORTED_LANGUAGES else "en"
+        await callback.answer(STORE_DISABLED_TEXT[resolved], show_alert=True)
+        return
     if language is None or language not in SUPPORTED_LANGUAGES:
         await callback.answer()
-        await edit_screen(callback, language_prompt(), language_keyboard())
+        await edit_screen(callback, language_prompt(bot_context), language_keyboard())
         return
 
     if callback_data.action == CatalogAction.PRODUCT:
@@ -78,10 +106,13 @@ async def handle_catalog_button(
 
 
 async def handle_invalid_catalog_button(
-    callback: CallbackQuery, users: LanguagePreferences
+    callback: CallbackQuery, users: LanguagePreferences, bot_context: BotContext
 ) -> None:
     language = await users.get_language(callback.from_user.id)
     language = language if language in SUPPORTED_LANGUAGES else "en"
+    if not bot_context.has_module("store"):
+        await callback.answer(STORE_DISABLED_TEXT[language], show_alert=True)
+        return
     await callback.answer(CATALOG_TEXT[language]["unavailable"], show_alert=True)
 
 

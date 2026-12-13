@@ -10,9 +10,19 @@ from aiogram.methods import (
 )
 from aiogram.types import InlineKeyboardMarkup, ReplyKeyboardMarkup
 
+from telebot_studio.bot.context import BotContext
 from telebot_studio.bot.dispatcher import create_dispatcher
 from telebot_studio.bot.localization import language_prompt, main_menu_text
 from telebot_studio.db.catalog import CatalogRepository
+
+TEST_CONTEXT = BotContext(
+    bot_id=1,
+    name="Apex Store",
+    shop_name="Apex Digital",
+    tagline="Digital Tools • Instant Delivery",
+    channel_link="https://t.me/apex_store_news",
+    telegram_support="@apex_support_one, @apex_support_two",
+)
 
 
 class MemoryUsers:
@@ -31,13 +41,12 @@ class LanguageHandlerTests(IsolatedAsyncioTestCase):
         requests = await self.dispatch("/start")
 
         send = next(request for request in requests if isinstance(request, SendMessage))
-        self.assertEqual(send.text, language_prompt())
-        self.assertIn("⚡ Telegram Digital Store", send.text)
-        self.assertIn("🤖 Tài khoản AI • Công cụ MMO • Sản phẩm số", send.text)
-        self.assertIn("🧰 AI Accounts • MMO Tools • Digital Products", send.text)
-        self.assertIn("📣 Telegram Channel: @mmo_ai_free_today", send.text)
+        self.assertEqual(send.text, language_prompt(TEST_CONTEXT))
+        self.assertIn("⚡ Apex Digital", send.text)
+        self.assertIn("Digital Tools • Instant Delivery", send.text)
+        self.assertIn("📣 Channel: @apex_store_news", send.text)
         self.assertIn(
-            "👑 Admins: @josverstappen0203 • @maxverstappen3007",
+            "👑 Support: @apex_support_one • @apex_support_two",
             send.text,
         )
         self.assertEqual(
@@ -56,8 +65,10 @@ class LanguageHandlerTests(IsolatedAsyncioTestCase):
         requests = await self.dispatch("/menu", users=MemoryUsers("en"))
 
         send = next(request for request in requests if isinstance(request, SendMessage))
-        self.assertEqual(send.text, f"{main_menu_text('en')}\n\n📌 Please choose an option:")
-        self.assertIn("AI Accounts • MMO Tools • Digital Products", send.text)
+        self.assertEqual(
+            send.text, f"{main_menu_text('en', TEST_CONTEXT)}\n\n📌 Please choose an option:"
+        )
+        self.assertIn("Digital Tools • Instant Delivery", send.text)
         buttons = [button for row in send.reply_markup.inline_keyboard for button in row]
         self.assertEqual(
             [button.text for button in buttons],
@@ -74,16 +85,18 @@ class LanguageHandlerTests(IsolatedAsyncioTestCase):
             ],
         )
         self.assertTrue(all(button.icon_custom_emoji_id is None for button in buttons))
-        self.assertEqual(buttons[-1].url, "https://t.me/mmo_ai_free_today")
+        self.assertEqual(buttons[-1].url, "https://t.me/apex_store_news")
 
     async def test_menu_opens_inline_keyboard_without_an_extra_message(self) -> None:
         [message] = await self.dispatch("/menu", users=MemoryUsers("vi"))
-        self.assertEqual(message.text, f"{main_menu_text('vi')}\n\n📌 Vui lòng chọn menu:")
+        self.assertEqual(
+            message.text, f"{main_menu_text('vi', TEST_CONTEXT)}\n\n📌 Vui lòng chọn menu:"
+        )
         self.assertIsInstance(message.reply_markup, InlineKeyboardMarkup)
 
     async def test_menu_prompts_for_language_if_missing(self) -> None:
         [message] = await self.dispatch("/menu")
-        self.assertEqual(message.text, language_prompt())
+        self.assertEqual(message.text, language_prompt(TEST_CONTEXT))
         self.assertIsInstance(message.reply_markup, InlineKeyboardMarkup)
 
     async def test_menu_embeds_emoji_in_each_button_label(self) -> None:
@@ -115,7 +128,7 @@ class LanguageHandlerTests(IsolatedAsyncioTestCase):
         ):
             with self.subTest(language=language):
                 [message] = await self.dispatch("/start", users=MemoryUsers(language))
-                self.assertEqual(message.text, main_menu_text(language))
+                self.assertEqual(message.text, main_menu_text(language, TEST_CONTEXT))
                 quick_menu = message.reply_markup
                 self.assertIsInstance(quick_menu, ReplyKeyboardMarkup)
                 self.assertTrue(quick_menu.is_persistent)
@@ -144,19 +157,19 @@ class LanguageHandlerTests(IsolatedAsyncioTestCase):
     async def test_products_command_prompts_for_language_if_missing(self) -> None:
         requests = await self.dispatch("/products")
         self.assertEqual(len(requests), 1)
-        self.assertEqual(requests[0].text, language_prompt())
+        self.assertEqual(requests[0].text, language_prompt(TEST_CONTEXT))
 
     async def test_menu_explains_shop_in_vietnamese(self) -> None:
         requests = await self.dispatch("/start", users=MemoryUsers("vi"))
 
         send = next(request for request in requests if isinstance(request, SendMessage))
-        self.assertIn("Tài khoản AI • Công cụ MMO • Sản phẩm số", send.text)
+        self.assertIn("Digital Tools • Instant Delivery", send.text)
 
     async def test_language_command_shows_picker(self) -> None:
         requests = await self.dispatch("/language", users=MemoryUsers("vi"))
 
         send = next(request for request in requests if isinstance(request, SendMessage))
-        self.assertEqual(send.text, language_prompt())
+        self.assertEqual(send.text, language_prompt(TEST_CONTEXT))
 
     async def test_selecting_language_saves_choice_and_sends_one_welcome(self) -> None:
         for language, previous, first_button in (
@@ -172,7 +185,7 @@ class LanguageHandlerTests(IsolatedAsyncioTestCase):
                 [edit] = [item for item in requests if isinstance(item, EditMessageReplyMarkup)]
                 self.assertIsNone(edit.reply_markup)
                 [welcome] = [item for item in requests if isinstance(item, SendMessage)]
-                self.assertEqual(welcome.text, main_menu_text(language))
+                self.assertEqual(welcome.text, main_menu_text(language, TEST_CONTEXT))
                 self.assertIsInstance(welcome.reply_markup, ReplyKeyboardMarkup)
                 self.assertEqual(welcome.reply_markup.keyboard[0][0].text, first_button)
 
@@ -185,13 +198,15 @@ class LanguageHandlerTests(IsolatedAsyncioTestCase):
         buttons = [button for row in edit.reply_markup.inline_keyboard for button in row]
         self.assertEqual(
             [button.url for button in buttons[:2]],
-            ["https://t.me/josverstappen0203", "https://t.me/maxverstappen3007"],
+            ["https://t.me/apex_support_one", "https://t.me/apex_support_two"],
         )
         self.assertEqual(buttons[-1].text, "⬅️ Quay lại")
 
         requests = await self.dispatch(buttons[-1].callback_data, users=users)
         edit = next(request for request in requests if isinstance(request, EditMessageText))
-        self.assertEqual(edit.text, f"{main_menu_text('vi')}\n\n📌 Vui lòng chọn menu:")
+        self.assertEqual(
+            edit.text, f"{main_menu_text('vi', TEST_CONTEXT)}\n\n📌 Vui lòng chọn menu:"
+        )
 
     async def test_empty_shop_sends_categories_in_a_new_message(self) -> None:
         requests = await self.dispatch("menu:shop", users=MemoryUsers("en"))
@@ -243,7 +258,7 @@ class LanguageHandlerTests(IsolatedAsyncioTestCase):
 
         self.assertIn("Bảo hành", edit.text)
         self.assertEqual(
-            edit.reply_markup.inline_keyboard[0][0].url, "https://t.me/josverstappen0203"
+            edit.reply_markup.inline_keyboard[0][0].url, "https://t.me/apex_support_one"
         )
 
     async def test_unknown_menu_button_is_acknowledged(self) -> None:
@@ -277,7 +292,7 @@ class LanguageHandlerTests(IsolatedAsyncioTestCase):
         requests: list[object] = []
         catalog = AsyncMock(spec=CatalogRepository)
         catalog.list_categories.return_value = []
-        dispatcher = create_dispatcher(users or MemoryUsers(), catalog)
+        dispatcher = create_dispatcher(users or MemoryUsers(), catalog, bot_context=TEST_CONTEXT)
 
         if text.startswith(("language:", "menu:")):
             update = {
@@ -297,7 +312,7 @@ class LanguageHandlerTests(IsolatedAsyncioTestCase):
                         "date": 1760000000,
                         "chat": {"id": 42 if chat_type == "private" else -42, "type": chat_type},
                         "from": {"id": 9143028862, "is_bot": True, "first_name": "Bot"},
-                        "text": language_prompt(),
+                        "text": language_prompt(TEST_CONTEXT),
                     },
                 },
             }
