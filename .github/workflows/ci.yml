@@ -47,7 +47,7 @@ jobs:
       - name: Test Python backend
         env:
           TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/telebot_test
-        run: python -m unittest discover -s apps/platform-backend/tests
+        run: python apps/platform-backend/tests/run.py --postgres
       - name: Check pull request commits
         if: github.event_name == 'pull_request'
         env:
