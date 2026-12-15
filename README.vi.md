@@ -23,7 +23,9 @@ Cài GNU Make, Python 3.13 và Node.js 24 rồi chạy các lệnh sau từ gố
 | `make -f Makefile bot` | Chạy bot Telegram trong terminal hiện tại |
 | `make -f Makefile api` | Chạy API quản trị cho Admin Web |
 | `make -f Makefile web` | Mở Admin Web tại `http://127.0.0.1:3000/dashboard` |
-| `make -f Makefile test` | Chạy kiểm thử Python |
+| `make -f Makefile test-file FILE=test_language.py` | Chạy một file test backend trên SQLite tạm |
+| `make -f Makefile test` | Chạy toàn bộ test backend trên SQLite tạm |
+| `make -f Makefile test-postgres` | Chạy toàn bộ test backend trên PostgreSQL dành riêng cho kiểm thử |
 | `make -f Makefile check` | Chạy kiểm thử Python, Ruff và lint frontend |
 | `make -f Makefile build` | Build Admin Web |
 
@@ -61,8 +63,12 @@ Trước commit đầu tiên, hãy stage các file dự định commit để `--
 
 ```powershell
 .\.venv\Scripts\python.exe -m pre_commit run --all-files
-.\.venv\Scripts\python.exe -m unittest discover -s apps/platform-backend/tests
+.\.venv\Scripts\python.exe apps/platform-backend/tests/run.py
 ```
+
+Trong lúc sửa, thêm `-p test_language.py` để chạy riêng một file. Lệnh `make -f Makefile check` đã bao gồm toàn bộ test backend.
+
+Để chạy PostgreSQL, đặt `TEST_DATABASE_URL` trong shell rồi thêm `--postgres` vào lệnh Python. Dùng database dành riêng cho kiểm thử vì các test sẽ xóa và tạo lại schema `public`. Lệnh đọc URL từ môi trường của tiến trình trước khi nạp test.
 
 Nếu Ruff báo lỗi import hoặc định dạng, chạy các lệnh sau rồi xem lại diff trước khi stage.
 
