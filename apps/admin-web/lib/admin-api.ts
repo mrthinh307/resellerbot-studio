@@ -119,6 +119,19 @@ export type SupplierSourceItem = {
   last_synced_at: string | null
 }
 
+export type ProductPricingMode = "manual" | "markup"
+
+export type SupplierSyncResult = {
+  source: SupplierSourceItem
+  created: number
+  updated: number
+  out_of_stock: number
+  total_remote: number
+  balance_vnd: number
+  restock_count: number
+  notifications_sent: number
+}
+
 export type SetupStepKey =
   | "bot_token"
   | "shop_branding"
@@ -263,6 +276,11 @@ const DETAIL_MESSAGE_KEYS = new Map<string, MessageKey>([
   ["setup_incomplete", "api.setupIncomplete"],
   ["source_not_found", "api.sourceNotFound"],
   ["invalid_zalo_support", "shopContent.invalidZaloPhone"],
+  ["supplier_auth_failed", "api.supplierAuthFailed"],
+  ["supplier_rate_limited", "api.supplierRateLimited"],
+  ["supplier_unreachable", "api.supplierUnreachable"],
+  ["supplier_provider_unsupported", "api.supplierProviderUnsupported"],
+  ["supplier_error", "api.supplierError"],
 ])
 
 export function adminErrorText(error: unknown, t: Translator): string {
