@@ -3,7 +3,7 @@
 import { ChevronDownIcon, Columns3Icon, PlusIcon, SearchIcon, XIcon } from "lucide-react"
 import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 
 import { AdminNotice } from "@/components/admin-notice"
@@ -28,6 +28,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useLocale } from "@/components/locale-provider"
 import { AdminApiError, adminErrorText, adminRequestForBot, jsonRequest } from "@/lib/admin-api"
 import { botsPath, productPath } from "@/lib/admin-navigation"
+import { usePaginatedResource } from "@/lib/use-paginated-resource"
+import { cn } from "@/lib/utils"
 
 import { type Category, CategoryForm } from "./category-form"
 import { CategoryPagination, CategoryTable } from "./category-table"
@@ -48,10 +50,6 @@ type CategoryQuery = {
   pageSize: number
 }
 type CategoryPage = { items: Category[]; total: number; counts: CategoryCounts }
-type Listing =
-  | { status: "loading" }
-  | { status: "failed"; messageKey: "categories.outdatedApi" | "api.loadCategoriesFailed" }
-  | { status: "ready"; page: CategoryPage }
 type BulkAction = { type: "publish" | "hide" | "delete"; ids: number[] }
 
 class OutdatedApiResponseError extends Error {}
@@ -210,9 +208,16 @@ function CategoryDeleteDialog({ botId, category, onClose, onDeleted }: {
   )
 }
 
-function BulkCategoryActionDialog({ action, botId, onClose, onCompleted }: {
+function BulkCategoryActionDialog({
+  action,
+  botId,
+  affectedProductCount = 0,
+  onClose,
+  onCompleted,
+}: {
   action: BulkAction
   botId: number
+  affectedProductCount?: number
   onClose: () => void
   onCompleted: () => void
 }) {
@@ -283,6 +288,14 @@ function BulkCategoryActionDialog({ action, botId, onClose, onCompleted }: {
           <AlertDialogTitle>{copy.title}</AlertDialogTitle>
           <AlertDialogDescription>{copy.description}</AlertDialogDescription>
         </AlertDialogHeader>
+        {action.type === "delete" && affectedProductCount > 0 && (
+          <AdminNotice error>
+            {t("categories.bulkContainsProducts", {
+              count: affectedProductCount,
+              noun: t(affectedProductCount === 1 ? "categories.productSingular" : "categories.productPlural"),
+            })}
+          </AdminNotice>
+        )}
         {error && <AdminNotice error>{error}</AdminNotice>}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={saving}>{t("common.cancel")}</AlertDialogCancel>
@@ -326,9 +339,6 @@ function CategoryManagerForBot({ activeBotId }: { activeBotId: number | null }) 
     }
   }
 
-  const [refreshTick, setRefreshTick] = useState(0)
-  const [listing, setListing] = useState<Listing>({ status: "loading" })
-  const [counts, setCounts] = useState<CategoryCounts | null>(null)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [reordering, setReordering] = useState(false)
   const [showVietnamese, setShowVietnamese] = useState(true)
@@ -340,78 +350,116 @@ function CategoryManagerForBot({ activeBotId }: { activeBotId: number | null }) 
   const [deleting, setDeleting] = useState<Category | null>(null)
   const [bulkAction, setBulkAction] = useState<BulkAction | null>(null)
 
+  const buildCategoryKey = useCallback(
+    (q: CategoryQuery) => `categories:${q.status}|${q.q}|${q.pageIndex}|${q.pageSize}`,
+    []
+  )
+  const fetchCategories = useCallback(
+    async (q: CategoryQuery, signal?: AbortSignal): Promise<CategoryPage> => {
+      if (activeBotId === null) {
+        throw new Error("No active bot selected.")
+      }
+      const params = new URLSearchParams({
+        status: q.status,
+        offset: String(q.pageIndex * q.pageSize),
+        limit: String(q.pageSize),
+      })
+      if (q.q) {
+        params.set("q", q.q)
+      }
+      const nextPage = await adminRequestForBot<CategoryPage>(activeBotId, `/categories?${params}`, { signal })
+      if (
+        !Number.isSafeInteger(nextPage.total) ||
+        !isValidCounts(nextPage.counts) ||
+        (nextPage.items.length > 0 &&
+          !nextPage.items.every((item) => Number.isSafeInteger(item.product_count)))
+      ) {
+        throw new OutdatedApiResponseError()
+      }
+      return nextPage
+    },
+    [activeBotId]
+  )
+  const getCategoryTotal = useCallback((p: CategoryPage) => p.total, [])
+
+  const {
+    page,
+    error,
+    isInitialLoading,
+    isFetching,
+    prefetchPage,
+    setPageOptimistic,
+    invalidateAndReload,
+  } = usePaginatedResource<CategoryQuery, CategoryPage>({
+    scopeKey: activeBotId,
+    enabled: activeBotId !== null,
+    query,
+    buildKey: buildCategoryKey,
+    fetcher: fetchCategories,
+    getTotal: getCategoryTotal,
+  })
+
+  const counts = page?.counts ?? null
+
+  const activeSelectedIds = useMemo(() => {
+    if (!page) return []
+    const visibleIds = new Set(page.items.map((item) => item.id))
+    return selectedIds.filter((id) => visibleIds.has(id))
+  }, [page, selectedIds])
+
+  const selectedAffectedProductCount = useMemo(() => {
+    if (!bulkAction || bulkAction.type !== "delete" || !page) return 0
+    const selectedSet = new Set(bulkAction.ids)
+    return page.items
+      .filter((item) => selectedSet.has(item.id))
+      .reduce((sum, item) => sum + item.product_count, 0)
+  }, [bulkAction, page])
+
+  const errorMessageKey = useMemo(() => {
+    if (!error) return null
+    if (error instanceof AdminApiError && error.status === 401) return null
+    if (error instanceof OutdatedApiResponseError) return "categories.outdatedApi" as const
+    return "api.loadCategoriesFailed" as const
+  }, [error])
+
+  useEffect(() => {
+    if (error instanceof AdminApiError && error.status === 401) {
+      signInAgain()
+    }
+  }, [error])
+
+  useEffect(() => {
+    if (!page) return
+    const lastPageIndex = Math.max(0, Math.ceil(page.total / query.pageSize) - 1)
+    if (query.pageIndex > lastPageIndex) {
+      const clampedUrl = buildCategoryUrl(pathname, { ...query, pageIndex: lastPageIndex })
+      router.replace(clampedUrl, { scroll: false })
+    }
+  }, [page, query, pathname, router])
+
   useEffect(() => {
     const trimmed = searchDraft.trim()
     if (trimmed === query.q) return
     const timer = window.setTimeout(() => {
       setPendingQ(trimmed)
       setSelectedIds([])
-      setListing({ status: "loading" })
       const nextUrl = buildCategoryUrl(pathname, { ...query, q: trimmed, pageIndex: 0 })
       router.replace(nextUrl, { scroll: false })
     }, 250)
     return () => window.clearTimeout(timer)
   }, [searchDraft, query, pathname, router])
 
-  useEffect(() => {
-    if (activeBotId === null) return
-    const controller = new AbortController()
-    async function load() {
-      try {
-        const params = new URLSearchParams({
-          status: query.status,
-          offset: String(query.pageIndex * query.pageSize),
-          limit: String(query.pageSize),
-        })
-        if (query.q) {
-          params.set("q", query.q)
-        }
-        const page = await adminRequestForBot<CategoryPage>(activeBotId, `/categories?${params}`, { signal: controller.signal })
-        if (controller.signal.aborted) return
-        if (
-          !Number.isSafeInteger(page.total) ||
-          !isValidCounts(page.counts) ||
-          (page.items.length > 0 &&
-            !page.items.every((item) => Number.isSafeInteger(item.product_count)))
-        ) {
-          throw new OutdatedApiResponseError()
-        }
-
-        setCounts(page.counts)
-        const lastPageIndex = Math.max(0, Math.ceil(page.total / query.pageSize) - 1)
-        if (query.pageIndex > lastPageIndex) {
-          const clampedUrl = buildCategoryUrl(pathname, { ...query, pageIndex: lastPageIndex })
-          router.replace(clampedUrl, { scroll: false })
-          return
-        }
-        setSelectedIds((current) => {
-          const visibleIds = new Set(page.items.map((item) => item.id))
-          return current.filter((id) => visibleIds.has(id))
-        })
-        setListing({ status: "ready", page })
-      } catch (failure) {
-        if (controller.signal.aborted) return
-        if (failure instanceof AdminApiError && failure.status === 401) signInAgain()
-        else if (failure instanceof OutdatedApiResponseError) {
-          setListing({ status: "failed", messageKey: "categories.outdatedApi" })
-        } else {
-          setListing({ status: "failed", messageKey: "api.loadCategoriesFailed" })
-        }
-      }
-    }
-    void load()
-    return () => controller.abort()
-  }, [activeBotId, query, refreshTick, pathname, router])
-
-  function loadPage(changes: Partial<CategoryQuery> = {}) {
+  function loadPage(changes: Partial<CategoryQuery> = {}, options?: { invalidate?: boolean }) {
     setSelectedIds([])
-    setListing({ status: "loading" })
+    if (options?.invalidate) {
+      invalidateAndReload()
+    }
     const currentUrl = searchParamsKey ? `${pathname}?${searchParamsKey}` : pathname
     const nextUrl = buildCategoryUrl(pathname, { ...query, ...changes })
     if (nextUrl !== currentUrl) {
       router.replace(nextUrl, { scroll: false })
-    } else {
-      setRefreshTick((tick) => tick + 1)
+    } else if (!options?.invalidate) {
+      invalidateAndReload()
     }
   }
 
@@ -436,14 +484,14 @@ function CategoryManagerForBot({ activeBotId }: { activeBotId: number | null }) 
   }
 
   function toggleSelectAll(selected: boolean) {
-    if (listing.status !== "ready") return
-    setSelectedIds(selected ? listing.page.items.map((item) => item.id) : [])
+    if (!page) return
+    setSelectedIds(selected ? page.items.map((item) => item.id) : [])
   }
 
   async function handleReorder(reordered: Category[]) {
-    if (listing.status !== "ready" || reordering) return
-    const previousPage = listing.page
-    setListing({ status: "ready", page: { ...previousPage, items: reordered } })
+    if (!page || reordering) return
+    const previousPage = page
+    setPageOptimistic((current) => ({ ...current, items: reordered }))
     setReordering(true)
     try {
       await adminRequestForBot(
@@ -452,9 +500,9 @@ function CategoryManagerForBot({ activeBotId }: { activeBotId: number | null }) 
         jsonRequest("PUT", { category_ids: reordered.map((category) => category.id) })
       )
       toast.success(t("categories.displayOrderUpdated"))
-      setRefreshTick((tick) => tick + 1)
+      invalidateAndReload()
     } catch (failure) {
-      setListing({ status: "ready", page: previousPage })
+      setPageOptimistic(() => previousPage)
       if (failure instanceof AdminApiError && failure.status === 401) signInAgain()
       else toast.error(adminErrorText(failure, t))
     } finally {
@@ -470,7 +518,7 @@ function CategoryManagerForBot({ activeBotId }: { activeBotId: number | null }) 
         jsonRequest("PUT", { sort_order: sortOrder })
       )
       toast.success(t("categories.displayOrderUpdated"))
-      setRefreshTick((tick) => tick + 1)
+      invalidateAndReload()
     } catch (failure) {
       if (failure instanceof AdminApiError && failure.status === 401) {
         signInAgain()
@@ -596,84 +644,95 @@ function CategoryManagerForBot({ activeBotId }: { activeBotId: number | null }) 
           </div>
         </div>
         <TabsContent value={query.status} className="relative flex flex-col gap-4 overflow-auto px-4 lg:px-6">
-          {listing.status === "ready" && selectedIds.length > 0 && (
+          {page !== null && activeSelectedIds.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2">
               <span className="text-sm font-medium">
                 {t("categories.selected", {
-                  count: selectedIds.length,
-                  noun: t(selectedIds.length === 1 ? "categories.singular" : "categories.plural"),
+                  count: activeSelectedIds.length,
+                  noun: t(activeSelectedIds.length === 1 ? "categories.singular" : "categories.plural"),
                 })}
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setBulkAction({ type: "publish", ids: selectedIds })}
+                  onClick={() => setBulkAction({ type: "publish", ids: activeSelectedIds })}
                 >
                   {t("common.publish")}
                 </Button>
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setBulkAction({ type: "hide", ids: selectedIds })}
+                  onClick={() => setBulkAction({ type: "hide", ids: activeSelectedIds })}
                 >
                   {t("common.hide")}
                 </Button>
                 <Button
                   variant="destructive"
                   size="sm"
-                  onClick={() => setBulkAction({ type: "delete", ids: selectedIds })}
+                  onClick={() => setBulkAction({ type: "delete", ids: activeSelectedIds })}
                 >
                   {t("common.delete")}
                 </Button>
-                <Button variant="ghost" size="sm" onClick={() => setSelectedIds([])}>
-                  {t("common.clear")}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t("common.clear")}
+                  title={t("common.clear")}
+                  onClick={() => setSelectedIds([])}
+                >
+                  <XIcon aria-hidden="true" />
                 </Button>
               </div>
             </div>
           )}
-          {listing.status === "loading" && (
+          {isInitialLoading && errorMessageKey === null && (
             <div className="space-y-3 rounded-lg border p-4" role="status" aria-label={t("categories.loading")}>
               <Skeleton className="h-5 w-48" />
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-10 w-full" />
             </div>
           )}
-          {listing.status === "failed" && (
+          {errorMessageKey !== null && (
             <AdminNotice error>
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <span>{t(listing.messageKey)}</span>
-                <Button variant="outline" size="sm" onClick={() => loadPage()}>{t("common.tryAgain")}</Button>
+                <span>{t(errorMessageKey)}</span>
+                <Button variant="outline" size="sm" onClick={() => invalidateAndReload()}>{t("common.tryAgain")}</Button>
               </div>
             </AdminNotice>
           )}
-          {listing.status === "ready" && (
-            <CategoryTable
-              categories={listing.page.items}
-              selectedIds={selectedIds}
-              reordering={reordering}
-              showVietnamese={showVietnamese}
-              showProducts={showProducts}
-              showStatus={showStatus}
-              showDisplayOrder={showDisplayOrder}
-              onToggleSelect={toggleSelect}
-              onToggleSelectAll={toggleSelectAll}
-              onReorder={handleReorder}
-              onOrderChange={handleInlineOrderChange}
-              onEdit={setEditor}
-              onVisibilityChange={setVisibility}
-              onDelete={setDeleting}
-            />
+          {page !== null && errorMessageKey === null && (
+            <div className={cn("transition-opacity duration-150", isFetching && "opacity-60")}>
+              <CategoryTable
+                categories={page.items}
+                selectedIds={activeSelectedIds}
+                reordering={reordering}
+                showVietnamese={showVietnamese}
+                showProducts={showProducts}
+                showStatus={showStatus}
+                showDisplayOrder={showDisplayOrder}
+                onToggleSelect={toggleSelect}
+                onToggleSelectAll={toggleSelectAll}
+                onReorder={handleReorder}
+                onOrderChange={handleInlineOrderChange}
+                onEdit={setEditor}
+                onVisibilityChange={setVisibility}
+                onDelete={setDeleting}
+              />
+            </div>
           )}
-          {listing.status !== "failed" && (
+          {errorMessageKey === null && (
             <CategoryPagination
-              disabled={listing.status !== "ready"}
-              selectedCount={selectedIds.length}
-              total={listing.status === "ready" ? listing.page.total : null}
+              disabled={page === null}
+              isFetching={isFetching}
+              selectedCount={activeSelectedIds.length}
+              total={page ? page.total : null}
               pageIndex={query.pageIndex}
               pageSize={query.pageSize}
               onPageChange={(pageIndex) => loadPage({ pageIndex })}
               onPageSizeChange={(pageSize) => loadPage({ pageSize, pageIndex: 0 })}
+              onPrefetchPage={prefetchPage}
             />
           )}
         </TabsContent>
@@ -685,8 +744,9 @@ function CategoryManagerForBot({ activeBotId }: { activeBotId: number | null }) 
         onUnauthorized={signInAgain}
         onClose={() => setEditor(null)}
         onSaved={() => {
+          const isNew = editor === "new"
           setEditor(null)
-          loadPage(editor === "new" ? { status: "hidden", pageIndex: 0 } : {})
+          loadPage(isNew ? { status: "hidden", pageIndex: 0 } : {}, { invalidate: true })
           void refreshSession()
         }}
       />}
@@ -694,19 +754,20 @@ function CategoryManagerForBot({ activeBotId }: { activeBotId: number | null }) 
         botId={activeBotId}
         category={visibility}
         onClose={() => setVisibility(null)}
-        onSaved={() => { setVisibility(null); loadPage(); void refreshSession() }}
+        onSaved={() => { setVisibility(null); loadPage({}, { invalidate: true }); void refreshSession() }}
       />}
       {deleting && activeBotId !== null && <CategoryDeleteDialog
         botId={activeBotId}
         category={deleting}
         onClose={() => setDeleting(null)}
-        onDeleted={() => { setDeleting(null); loadPage(); void refreshSession() }}
+        onDeleted={() => { setDeleting(null); loadPage({}, { invalidate: true }); void refreshSession() }}
       />}
       {bulkAction && activeBotId !== null && <BulkCategoryActionDialog
         action={bulkAction}
         botId={activeBotId}
+        affectedProductCount={selectedAffectedProductCount}
         onClose={() => setBulkAction(null)}
-        onCompleted={() => { setBulkAction(null); loadPage(); void refreshSession() }}
+        onCompleted={() => { setBulkAction(null); loadPage({}, { invalidate: true }); void refreshSession() }}
       />}
     </div>
   )

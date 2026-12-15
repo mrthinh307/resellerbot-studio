@@ -34,6 +34,8 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AdminApiError, adminErrorText, adminRequestForBot, jsonRequest } from "@/lib/admin-api"
 import { botsPath, categoryPath } from "@/lib/admin-navigation"
+import { usePaginatedResource } from "@/lib/use-paginated-resource"
+import { cn } from "@/lib/utils"
 
 import { type CategoryOption, type Product, ProductForm } from "./product-form"
 import { ProductPagination, ProductTable } from "./product-table"
@@ -44,6 +46,14 @@ const STATUS_FILTERS = [
   { value: "hidden", label: "products.filterHidden" },
 ] as const
 
+export type ProductStockFilter = "all" | "in_stock" | "out_of_stock"
+
+const STOCK_FILTERS = [
+  { value: "all", label: "products.stockAll" },
+  { value: "in_stock", label: "products.stockInStock" },
+  { value: "out_of_stock", label: "products.stockOutOfStock" },
+] as const
+
 const ALLOWED_PAGE_SIZES = new Set([10, 20, 30, 40, 50])
 const SEARCH_DEBOUNCE_MS = 300
 
@@ -52,15 +62,12 @@ type ProductCounts = Record<ProductStatus, number>
 type ProductQuery = {
   status: ProductStatus
   categoryId: number | null
+  stock: ProductStockFilter
   q: string
   pageIndex: number
   pageSize: number
 }
 type ProductPage = { items: Product[]; total: number; has_more: boolean; counts: ProductCounts }
-type Listing =
-  | { status: "loading" }
-  | { status: "failed"; messageKey: "products.outdatedApi" | "api.loadProductsFailed" }
-  | { status: "ready"; page: ProductPage }
 type BulkAction = { type: "publish" | "hide" | "delete"; ids: number[] }
 
 class OutdatedApiResponseError extends Error {}
@@ -83,6 +90,10 @@ function parseQuery(searchParams: ReadonlyURLSearchParams): ProductQuery {
   const parsedCategoryId = rawCategoryId && /^\d+$/.test(rawCategoryId) ? Number(rawCategoryId) : NaN
   const categoryId = Number.isSafeInteger(parsedCategoryId) && parsedCategoryId > 0 ? parsedCategoryId : null
 
+  const rawStock = searchParams.get("stock")
+  const stock: ProductStockFilter =
+    rawStock === "in_stock" || rawStock === "out_of_stock" ? rawStock : "all"
+
   const q = (searchParams.get("q") ?? "").trim()
 
   const rawPage = searchParams.get("page")
@@ -93,13 +104,14 @@ function parseQuery(searchParams: ReadonlyURLSearchParams): ProductQuery {
   const parsedPageSize = rawPageSize && /^\d+$/.test(rawPageSize) ? Number(rawPageSize) : NaN
   const pageSize = ALLOWED_PAGE_SIZES.has(parsedPageSize) ? parsedPageSize : 10
 
-  return { status, categoryId, q, pageIndex, pageSize }
+  return { status, categoryId, stock, q, pageIndex, pageSize }
 }
 
 function buildSearchParams(query: ProductQuery): string {
   const params = new URLSearchParams()
   if (query.status !== "all") params.set("status", query.status)
   if (query.categoryId !== null) params.set("categoryId", String(query.categoryId))
+  if (query.stock !== "all") params.set("stock", query.stock)
   if (query.q !== "") params.set("q", query.q)
   if (query.pageIndex > 0) params.set("page", String(query.pageIndex + 1))
   if (query.pageSize !== 10) params.set("pageSize", String(query.pageSize))
@@ -339,9 +351,7 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
   }, [])
 
   const [categoryOptions, setCategoryOptions] = useState<CategoryOption[] | null>(null)
-  const [refreshTick, setRefreshTick] = useState(0)
-  const [listing, setListing] = useState<Listing>({ status: "loading" })
-  const [counts, setCounts] = useState<ProductCounts | null>(null)
+  const [categoryTick, setCategoryTick] = useState(0)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [reordering, setReordering] = useState(false)
 
@@ -365,6 +375,84 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
     [pathname, router]
   )
 
+  const buildProductKey = useCallback(
+    (q: ProductQuery) =>
+      `products:${q.status}|${q.categoryId ?? "all"}|${q.stock}|${q.q}|${q.pageIndex}|${q.pageSize}`,
+    []
+  )
+  const fetchProducts = useCallback(
+    async (q: ProductQuery, signal?: AbortSignal): Promise<ProductPage> => {
+      if (activeBotId === null) {
+        throw new Error("No active bot selected.")
+      }
+      const params = new URLSearchParams({
+        status: q.status,
+        offset: String(q.pageIndex * q.pageSize),
+        limit: String(q.pageSize),
+      })
+      if (q.categoryId !== null) params.set("category_id", String(q.categoryId))
+      if (q.stock !== "all") params.set("stock", q.stock)
+      if (q.q !== "") params.set("q", q.q)
+
+      const nextPage = await adminRequestForBot<ProductPage>(activeBotId, `/products?${params}`, {
+        signal,
+      })
+      if (!Number.isSafeInteger(nextPage.total) || !isValidCounts(nextPage.counts)) {
+        throw new OutdatedApiResponseError()
+      }
+      return nextPage
+    },
+    [activeBotId]
+  )
+  const getProductTotal = useCallback((p: ProductPage) => p.total, [])
+
+  const {
+    page,
+    error,
+    isInitialLoading,
+    isFetching,
+    invalidationCount,
+    prefetchPage,
+    setPageOptimistic,
+    invalidateAndReload,
+  } = usePaginatedResource<ProductQuery, ProductPage>({
+    scopeKey: activeBotId,
+    enabled: activeBotId !== null,
+    query,
+    buildKey: buildProductKey,
+    fetcher: fetchProducts,
+    getTotal: getProductTotal,
+  })
+
+  const counts = page?.counts ?? null
+
+  const activeSelectedIds = useMemo(() => {
+    if (!page) return []
+    const visibleIds = new Set(page.items.map((item) => item.id))
+    return selectedIds.filter((id) => visibleIds.has(id))
+  }, [page, selectedIds])
+
+  const errorMessageKey = useMemo(() => {
+    if (!error) return null
+    if (error instanceof AdminApiError && error.status === 401) return null
+    if (error instanceof OutdatedApiResponseError) return "products.outdatedApi" as const
+    return "api.loadProductsFailed" as const
+  }, [error])
+
+  useEffect(() => {
+    if (error instanceof AdminApiError && error.status === 401) {
+      signInAgain()
+    }
+  }, [error])
+
+  useEffect(() => {
+    if (!page) return
+    const lastPageIndex = Math.max(0, Math.ceil(page.total / query.pageSize) - 1)
+    if (query.pageIndex > lastPageIndex) {
+      replaceUrlQuery({ ...query, pageIndex: lastPageIndex })
+    }
+  }, [page, query, replaceUrlQuery])
+
   useEffect(() => {
     if (activeBotId === null) return
     const controller = new AbortController()
@@ -384,72 +472,28 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
     }
     void loadCategories()
     return () => controller.abort()
-  }, [activeBotId, refreshTick])
+  }, [activeBotId, categoryTick, invalidationCount])
 
-  useEffect(() => {
-    if (activeBotId === null) return
-    const controller = new AbortController()
-    async function load() {
-      try {
-        const params = new URLSearchParams({
-          status: query.status,
-          offset: String(query.pageIndex * query.pageSize),
-          limit: String(query.pageSize),
-        })
-        if (query.categoryId !== null) params.set("category_id", String(query.categoryId))
-        if (query.q !== "") params.set("q", query.q)
-
-        const page = await adminRequestForBot<ProductPage>(activeBotId, `/products?${params}`, {
-          signal: controller.signal,
-        })
-        if (controller.signal.aborted) return
-        if (!Number.isSafeInteger(page.total) || !isValidCounts(page.counts)) {
-          throw new OutdatedApiResponseError()
-        }
-
-        setCounts(page.counts)
-        const lastPageIndex = Math.max(0, Math.ceil(page.total / query.pageSize) - 1)
-        if (query.pageIndex > lastPageIndex) {
-          replaceUrlQuery({ ...query, pageIndex: lastPageIndex })
-          return
-        }
-
-        setSelectedIds((current) => {
-          const visibleIds = new Set(page.items.map((item) => item.id))
-          return current.filter((id) => visibleIds.has(id))
-        })
-        setListing({ status: "ready", page })
-      } catch (failure) {
-        if (controller.signal.aborted) return
-        if (failure instanceof AdminApiError && failure.status === 401) signInAgain()
-        else if (failure instanceof OutdatedApiResponseError) {
-          setListing({ status: "failed", messageKey: "products.outdatedApi" })
-        } else {
-          setListing({ status: "failed", messageKey: "api.loadProductsFailed" })
-        }
-      }
-    }
-    void load()
-    return () => controller.abort()
-  }, [activeBotId, query, refreshTick, replaceUrlQuery])
-
-  function navigateQuery(changes: Partial<ProductQuery>) {
+  function navigateQuery(changes: Partial<ProductQuery>, options?: { invalidate?: boolean }) {
     setSelectedIds([])
-    setListing({ status: "loading" })
+    if (options?.invalidate) {
+      invalidateAndReload()
+      setCategoryTick((tick) => tick + 1)
+    }
     const nextQuery = { ...queryRef.current, ...changes }
     const currentQs = buildSearchParams(queryRef.current)
     const nextQs = buildSearchParams(nextQuery)
-    if (currentQs === nextQs) {
-      setRefreshTick((tick) => tick + 1)
-    } else {
+    if (currentQs !== nextQs) {
       replaceUrlQuery(nextQuery)
+    } else if (!options?.invalidate) {
+      invalidateAndReload()
     }
   }
 
   function reloadCurrentPage() {
     setSelectedIds([])
-    setListing({ status: "loading" })
-    setRefreshTick((tick) => tick + 1)
+    invalidateAndReload()
+    setCategoryTick((tick) => tick + 1)
   }
 
   function selectStatus(value: string | null) {
@@ -464,6 +508,13 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
     const nextCategoryId = value === "all" ? null : Number(value)
     if (nextCategoryId !== query.categoryId) {
       navigateQuery({ categoryId: nextCategoryId, pageIndex: 0 })
+    }
+  }
+
+  function selectStock(value: string | null) {
+    const filter = STOCK_FILTERS.find(({ value: stock }) => stock === value)
+    if (filter && filter.value !== query.stock) {
+      navigateQuery({ stock: filter.value, pageIndex: 0 })
     }
   }
 
@@ -508,14 +559,14 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
   }
 
   function toggleSelectAll(selected: boolean) {
-    if (listing.status !== "ready") return
-    setSelectedIds(selected ? listing.page.items.map((item) => item.id) : [])
+    if (!page) return
+    setSelectedIds(selected ? page.items.map((item) => item.id) : [])
   }
 
   async function handleReorder(reordered: Product[]) {
-    if (listing.status !== "ready" || reordering) return
-    const previousPage = listing.page
-    setListing({ status: "ready", page: { ...previousPage, items: reordered } })
+    if (!page || reordering) return
+    const previousPage = page
+    setPageOptimistic((current) => ({ ...current, items: reordered }))
     setReordering(true)
     try {
       await adminRequestForBot(
@@ -524,9 +575,9 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
         jsonRequest("PUT", { product_ids: reordered.map((product) => product.id) })
       )
       toast.success(t("products.displayOrderUpdated"))
-      setRefreshTick((tick) => tick + 1)
+      invalidateAndReload()
     } catch (failure) {
-      setListing({ status: "ready", page: previousPage })
+      setPageOptimistic(() => previousPage)
       if (failure instanceof AdminApiError && failure.status === 401) signInAgain()
       else toast.error(adminErrorText(failure, t))
     } finally {
@@ -542,7 +593,7 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
         jsonRequest("PUT", { sort_order: newOrder })
       )
       toast.success(t("products.displayOrderUpdated"))
-      setRefreshTick((tick) => tick + 1)
+      invalidateAndReload()
       return true
     } catch (failure) {
       if (failure instanceof AdminApiError && failure.status === 401) signInAgain()
@@ -554,6 +605,11 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
   const statusItems = STATUS_FILTERS.map(({ value, label }) => ({
     value,
     label: counts ? `${t(label)} (${counts[value]})` : t(label),
+  }))
+
+  const stockFilterItems = STOCK_FILTERS.map(({ value, label }) => ({
+    value,
+    label: t(label),
   }))
 
   const categoryFilterItems = [
@@ -678,6 +734,29 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
                 </SelectContent>
               </Select>
             </div>
+            <div className="w-full sm:w-40">
+              <Label htmlFor="product-stock-filter" className="sr-only">
+                {t("products.stockFilter")}
+              </Label>
+              <Select
+                value={query.stock}
+                items={stockFilterItems}
+                onValueChange={selectStock}
+              >
+                <SelectTrigger size="sm" id="product-stock-filter" className="w-full">
+                  <SelectValue placeholder={t("products.stockAll")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {stockFilterItems.map((item) => (
+                      <SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
             <div className="flex shrink-0 items-center gap-2">
               <DropdownMenu>
                 <DropdownMenuTrigger render={<Button variant="outline" className="gap-2" />}>
@@ -727,61 +806,68 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
               </div>
             </AdminNotice>
           )}
-          {listing.status === "ready" && selectedIds.length > 0 && (
+          {page !== null && activeSelectedIds.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2">
               <span className="text-sm font-medium">
                 {t("products.selected", {
-                  count: selectedIds.length,
-                  noun: t(selectedIds.length === 1 ? "products.singular" : "products.plural"),
+                  count: activeSelectedIds.length,
+                  noun: t(activeSelectedIds.length === 1 ? "products.singular" : "products.plural"),
                 })}
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setBulkAction({ type: "publish", ids: selectedIds })}
+                  onClick={() => setBulkAction({ type: "publish", ids: activeSelectedIds })}
                 >
                   {t("common.publish")}
                 </Button>
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setBulkAction({ type: "hide", ids: selectedIds })}
+                  onClick={() => setBulkAction({ type: "hide", ids: activeSelectedIds })}
                 >
                   {t("common.hide")}
                 </Button>
                 <Button
                   variant="destructive"
                   size="sm"
-                  onClick={() => setBulkAction({ type: "delete", ids: selectedIds })}
+                  onClick={() => setBulkAction({ type: "delete", ids: activeSelectedIds })}
                 >
                   {t("common.delete")}
                 </Button>
-                <Button variant="ghost" size="sm" onClick={() => setSelectedIds([])}>
-                  {t("common.clear")}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t("common.clear")}
+                  title={t("common.clear")}
+                  onClick={() => setSelectedIds([])}
+                >
+                  <XIcon aria-hidden="true" />
                 </Button>
               </div>
             </div>
           )}
-          {listing.status === "loading" && (
+          {isInitialLoading && errorMessageKey === null && (
             <div className="space-y-3 rounded-lg border p-4" role="status" aria-label={t("products.loading")}>
               <Skeleton className="h-5 w-48" />
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-10 w-full" />
             </div>
           )}
-          {listing.status === "failed" && (
+          {errorMessageKey !== null && (
             <AdminNotice error>
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <span>{t(listing.messageKey)}</span>
+                <span>{t(errorMessageKey)}</span>
                 <Button variant="outline" size="sm" onClick={reloadCurrentPage}>
                   {t("common.tryAgain")}
                 </Button>
               </div>
             </AdminNotice>
           )}
-          {listing.status === "ready" && (
-            hasNoCategories && listing.page.items.length === 0 ? (
+          {page !== null && errorMessageKey === null && (
+            hasNoCategories && page.items.length === 0 ? (
               <div className="flex flex-col items-center justify-center gap-3 rounded-lg border p-8 text-center">
                 <p className="text-sm text-muted-foreground">
                   {t("products.noCategoriesYet")}
@@ -791,34 +877,38 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
                 </Link>
               </div>
             ) : (
-              <ProductTable
-                products={listing.page.items}
-                selectedIds={selectedIds}
-                reordering={reordering}
-                showVietnamese={showVietnamese}
-                showCategory={showCategory}
-                showPrice={showPrice}
-                showStatus={showStatus}
-                showDisplayOrder={showDisplayOrder}
-                onToggleSelect={toggleSelect}
-                onToggleSelectAll={toggleSelectAll}
-                onReorder={handleReorder}
-                onEdit={setEditor}
-                onOrderChange={handleOrderChange}
-                onVisibilityChange={setVisibility}
-                onDelete={setDeleting}
-              />
+              <div className={cn("transition-opacity duration-150", isFetching && "opacity-60")}>
+                <ProductTable
+                  products={page.items}
+                  selectedIds={activeSelectedIds}
+                  reordering={reordering}
+                  showVietnamese={showVietnamese}
+                  showCategory={showCategory}
+                  showPrice={showPrice}
+                  showStatus={showStatus}
+                  showDisplayOrder={showDisplayOrder}
+                  onToggleSelect={toggleSelect}
+                  onToggleSelectAll={toggleSelectAll}
+                  onReorder={handleReorder}
+                  onEdit={setEditor}
+                  onOrderChange={handleOrderChange}
+                  onVisibilityChange={setVisibility}
+                  onDelete={setDeleting}
+                />
+              </div>
             )
           )}
-          {listing.status !== "failed" && !(hasNoCategories && listing.status === "ready" && listing.page.items.length === 0) && (
+          {errorMessageKey === null && !(hasNoCategories && page !== null && page.items.length === 0) && (
             <ProductPagination
-              disabled={listing.status !== "ready"}
-              selectedCount={selectedIds.length}
-              total={listing.status === "ready" ? listing.page.total : null}
+              disabled={page === null}
+              isFetching={isFetching}
+              selectedCount={activeSelectedIds.length}
+              total={page ? page.total : null}
               pageIndex={query.pageIndex}
               pageSize={query.pageSize}
               onPageChange={(pageIndex) => navigateQuery({ pageIndex })}
               onPageSizeChange={(pageSize) => navigateQuery({ pageSize, pageIndex: 0 })}
+              onPrefetchPage={prefetchPage}
             />
           )}
         </TabsContent>
@@ -836,7 +926,7 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
             const isNew = editor === "new"
             setEditor(null)
             if (isNew) {
-              navigateQuery({ status: "hidden", pageIndex: 0 })
+              navigateQuery({ status: "hidden", pageIndex: 0 }, { invalidate: true })
             } else {
               reloadCurrentPage()
             }

@@ -75,15 +75,27 @@ function killProcessTree(child) {
 }
 
 async function waitForVisibleRowCount(page, tableLabel, expectedCount) {
-  await page.waitForFunction(
-    ([label, count]) => {
+  try {
+    await page.waitForFunction(
+      ([label, count]) => {
+        const tables = Array.from(document.querySelectorAll(`table[aria-label="${label}"]`))
+        const visibleTable = tables.find((table) => table.offsetParent !== null)
+        if (!visibleTable) return false
+        return visibleTable.querySelectorAll("tbody tr").length === count
+      },
+      [tableLabel, expectedCount]
+    )
+  } catch (err) {
+    const snapshot = await page.evaluate((label) => {
       const tables = Array.from(document.querySelectorAll(`table[aria-label="${label}"]`))
-      const visibleTable = tables.find((table) => table.offsetParent !== null)
-      if (!visibleTable) return false
-      return visibleTable.querySelectorAll("tbody tr").length === count
-    },
-    [tableLabel, expectedCount]
-  )
+      return tables.map((t) => ({
+        visible: t.offsetParent !== null,
+        rows: t.querySelectorAll("tbody tr").length,
+        text: t.innerText,
+      }))
+    }, tableLabel)
+    throw new Error(`${err.message}\nTable snapshot for "${tableLabel}": ${JSON.stringify(snapshot)}`)
+  }
 }
 
 async function waitForFirstRowNameChange(page, tableLabel, previousName) {
@@ -398,6 +410,33 @@ async function main() {
     await page.getByRole("button", { name: "Clear search" }).click()
     await waitForVisibleRowCount(page, "Products", 2)
 
+    // Test Product Stock Filter (#product-stock-filter)
+    await page.getByRole("button", { name: "Design Bundle", exact: true }).click()
+    await page.fill("#product-stock-quantity", "0")
+    await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click()
+    await page.getByText("Product saved.").last().waitFor()
+
+    await page.locator("#product-stock-filter").click()
+    await page.getByRole("option", { name: "Out of stock" }).click()
+    await page.waitForFunction(() => window.location.search.includes("stock=out_of_stock"))
+    await waitForVisibleRowCount(page, "Products", 1)
+    await page.getByRole("button", { name: "Design Bundle", exact: true }).waitFor()
+    await page.reload({ waitUntil: "networkidle" })
+    await page.getByRole("button", { name: "Design Bundle", exact: true }).waitFor()
+    await waitForVisibleRowCount(page, "Products", 1)
+
+    await page.locator("#product-stock-filter").click()
+    await page.getByRole("option", { name: "In stock" }).click()
+    await page.waitForFunction(() => window.location.search.includes("stock=in_stock"))
+    await waitForVisibleRowCount(page, "Products", 1)
+    await page.getByRole("button", { name: "Prompt Pack ⚡", exact: true }).waitFor()
+    assert.equal(await page.getByRole("button", { name: "Design Bundle", exact: true }).count(), 0)
+
+    await page.locator("#product-stock-filter").click()
+    await page.getByRole("option", { name: "All stock" }).click()
+    await page.waitForFunction(() => !window.location.search.includes("stock="))
+    await waitForVisibleRowCount(page, "Products", 2)
+
     // Inline Display order edit on Design Bundle + Drag-and-drop reorder
     const bundleOrderInput = page.getByRole("spinbutton", { name: "Display order for Design Bundle" })
     await bundleOrderInput.fill("2")
@@ -423,19 +462,13 @@ async function main() {
     await page.getByText("2 products published.").waitFor()
     await saveScreenshot(page, "04-products.png")
 
-    // 8. Cross-screen verification: Category product_count, delete guard, click-through filter, delete product, delete category
+    // 8. Cross-screen verification: Category product_count, click-through filter, and cascade delete
     await Promise.all([
       page.waitForURL("**/dashboard/categories**"),
       page.getByRole("link", { name: "Categories", exact: true }).click(),
     ])
     const aiRow = categoriesTable.locator("tbody tr", { hasText: "AI Tools 🚀" })
     await aiRow.getByText("1 product").waitFor()
-
-    // Try opening Delete on non-empty category -> notice warns
-    await aiRow.getByRole("button", { name: "Actions for AI Tools 🚀" }).click()
-    await page.getByRole("menuitem", { name: "Delete" }).click()
-    await page.getByText(/currently contains 1 product/i).waitFor()
-    await page.getByRole("button", { name: "Cancel" }).click()
 
     // Click "1 product" link badge -> navigates to /dashboard/products?categoryId=...
     await Promise.all([
@@ -444,30 +477,34 @@ async function main() {
     ])
     await page.getByRole("button", { name: "Prompt Pack ⚡", exact: true }).waitFor()
 
-    // Delete Prompt Pack ⚡
-    const packRow = productsTable.locator("tbody tr", { hasText: "Prompt Pack ⚡" })
-    await packRow.getByRole("button", { name: "Actions for Prompt Pack ⚡" }).click()
-    await page.getByRole("menuitem", { name: "Delete" }).click()
-    await page.getByRole("alertdialog").getByRole("button", { name: "Delete", exact: true }).click()
-    await page.getByText("Product deleted.").waitFor()
-
-    // Return to Categories and delete now-empty AI Tools 🚀
+    // Return to Categories and cascade-delete AI Tools 🚀 (while it still contains 1 product)
     await Promise.all([
       page.waitForURL("**/dashboard/categories**"),
       page.getByRole("link", { name: "Categories", exact: true }).click(),
     ])
-    const aiRowEmpty = categoriesTable.locator("tbody tr", { hasText: "AI Tools 🚀" })
-    await aiRowEmpty.getByText("0 products").waitFor()
-    await aiRowEmpty.getByRole("button", { name: "Actions for AI Tools 🚀" }).click()
+    const aiRowCascade = categoriesTable.locator("tbody tr", { hasText: "AI Tools 🚀" })
+    await aiRowCascade.getByText("1 product").waitFor()
+    await aiRowCascade.getByRole("button", { name: "Actions for AI Tools 🚀" }).click()
     await page.getByRole("menuitem", { name: "Delete" }).click()
+    await page.getByText(/will also be permanently deleted/i).waitFor()
     await page.getByRole("alertdialog").getByRole("button", { name: "Delete", exact: true }).click()
     await page.getByText("Category deleted.").waitFor()
+    await page.getByRole("button", { name: "AI Tools 🚀", exact: true }).waitFor({ state: "detached" })
+
+    // Verify Prompt Pack ⚡ was cascade-deleted while Design Bundle remains
+    await Promise.all([
+      page.waitForURL("**/dashboard/products**"),
+      page.getByRole("link", { name: "Products", exact: true }).click(),
+    ])
+    await page.getByRole("button", { name: "Design Bundle", exact: true }).waitFor()
+    await waitForVisibleRowCount(page, "Products", 1)
+    assert.equal(await page.getByRole("button", { name: "Prompt Pack ⚡", exact: true }).count(), 0)
 
     assert.deepEqual(serverErrors, [], `HTTP errors:\n${serverErrors.join("\n")}`)
     assert.deepEqual(consoleErrors, [], `Console errors:\n${consoleErrors.join("\n")}`)
     assert.deepEqual(pageErrors, [], `Page errors:\n${pageErrors.join("\n")}`)
 
-    console.log("E2E catalog verification passed: login, emoji picker, categories, products, reorder, bulk actions, delete guard.")
+    console.log("E2E catalog verification passed: login, emoji picker, categories, products, stock filter, reorder, bulk actions, cascade delete.")
   } finally {
     if (browser) await browser.close().catch(() => {})
     killProcessTree(webProcess)
