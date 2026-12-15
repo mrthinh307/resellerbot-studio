@@ -266,6 +266,15 @@ async function main() {
       !bodyAfterConnect.includes("sk_live_demo_9988"),
       "Raw supplier API key must never be rendered in the UI"
     )
+
+    // 4b. Test connection & Sync now on Supplier Master (Canboso v2)
+    await page.getByRole("button", { name: "Test connection" }).click()
+    await page.getByText(/250[,.]000 VND/).first().waitFor()
+    await page.getByText(/Connected to “Supplier Master”/).last().waitFor()
+
+    await page.getByRole("button", { name: "Sync now" }).click()
+    await page.getByText("2 items", { exact: true }).waitFor()
+    await page.getByText(/Synced “Supplier Master”/).last().waitFor()
     await saveScreenshot(page, "bc-01-bot-source-top.png")
 
     // 5. Channel, switches, and Base Currency radio group -> save & reload from DB
@@ -366,17 +375,17 @@ async function main() {
     await page.getByRole("tab", { name: "Phone number" }).click()
     assert((await page.inputValue("#template-phone-vi")).includes("{order_code}"))
 
-    // 8. Verify Setup Guide progress badge in sidebar ("4/5") and navigate to /dashboard/setup
+    // 8. Verify Setup Guide progress badge in sidebar ("5/5") and navigate to /dashboard/setup
     await page.evaluate(() => window.scrollTo(0, 0))
     const setupBadge = page.locator('[data-slot="setup-progress-badge"]')
     await setupBadge.waitFor()
-    assert.equal(await setupBadge.innerText(), "4/5")
+    assert.equal(await setupBadge.innerText(), "5/5")
     await Promise.all([
       page.waitForURL("**/dashboard/setup**"),
       page.getByRole("link", { name: "Setup Guide", exact: true }).click(),
     ])
     await page.getByRole("heading", { name: "Bot Setup Guide (A–Z)" }).waitFor()
-    for (const stepKey of ["bot_token", "shop_branding", "pricing_or_source", "activate"]) {
+    for (const stepKey of ["bot_token", "shop_branding", "pricing_or_source", "catalog", "activate"]) {
       const stepCard = page.locator(`[data-step-key="${stepKey}"]`)
       await stepCard.waitFor()
       assert.equal(

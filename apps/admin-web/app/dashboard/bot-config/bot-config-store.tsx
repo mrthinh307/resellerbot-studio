@@ -13,7 +13,9 @@ import {
 import { toast } from "sonner"
 
 import { useAdminSession } from "@/components/admin-session-provider"
+import { useCurrency } from "@/components/currency-provider"
 import { useLocale } from "@/components/locale-provider"
+import { invalidatePaginatedScope } from "@/lib/use-paginated-resource"
 import {
   AdminApiError,
   adminErrorText,
@@ -29,6 +31,7 @@ import {
   type CompletionTemplatePair,
   type SupplierProviderType,
   type SupplierSourceItem,
+  type SupplierSyncResult,
 } from "@/lib/admin-api"
 
 export type { ActivationChannel, BaseCurrencyMode, CompletionTemplatePair }
@@ -174,6 +177,8 @@ type BotConfigContextValue = {
   verifying: boolean
   resetting: boolean
   activating: boolean
+  testingSourceId: number | null
+  syncingSourceId: number | null
   isDirty: boolean
   reload: () => Promise<void>
   updateField: <K extends keyof BotConfigDraft>(key: K, value: BotConfigDraft[K]) => void
@@ -186,6 +191,8 @@ type BotConfigContextValue = {
     apiKey: string
   }) => Promise<void>
   removeSource: (id: number) => Promise<void>
+  testSource: (sourceId: number) => Promise<void>
+  syncSource: (sourceId: number) => Promise<SupplierSyncResult | null>
   testTelegramConnection: () => Promise<void>
   saveConfig: () => Promise<boolean>
   resetDefaults: () => Promise<void>
@@ -214,6 +221,7 @@ function ScopedBotConfigProvider({
 }) {
   const router = useRouter()
   const { t } = useLocale()
+  const { formatPrice } = useCurrency()
   const { refreshSession } = useAdminSession()
 
   const [serverConfig, setServerConfig] = useState<BotConfigResponse | null>(null)
@@ -226,6 +234,8 @@ function ScopedBotConfigProvider({
   const [verifying, setVerifying] = useState(false)
   const [resetting, setResetting] = useState(false)
   const [activating, setActivating] = useState(false)
+  const [testingSourceId, setTestingSourceId] = useState<number | null>(null)
+  const [syncingSourceId, setSyncingSourceId] = useState<number | null>(null)
   const [verificationFailed, setVerificationFailed] = useState(false)
 
   const applyFullResponse = useCallback((config: BotConfigResponse) => {
@@ -399,6 +409,7 @@ function ScopedBotConfigProvider({
         jsonRequest("PUT", payload),
       )
       applyFullResponse(updated)
+      invalidatePaginatedScope(botId)
       await refreshSession()
       toast.success(t("botConfig.saved"))
       return true
@@ -524,6 +535,101 @@ function ScopedBotConfigProvider({
     [botId, refreshServerSnapshotOnly, refreshSession, router, serverConfig?.sources, t],
   )
 
+  const testSource = useCallback(
+    async (sourceId: number) => {
+      if (botId === null) {
+        toast.error(t("api.botRequired"))
+        return
+      }
+
+      setTestingSourceId(sourceId)
+      try {
+        const updatedSource = await adminRequestForBot<SupplierSourceItem>(
+          botId,
+          `/bots/${botId}/sources/${sourceId}/test`,
+          { method: "POST" },
+        )
+        setServerConfig((prev) =>
+          prev
+            ? {
+                ...prev,
+                sources: prev.sources.map((src) =>
+                  src.id === updatedSource.id ? updatedSource : src,
+                ),
+              }
+            : prev,
+        )
+        toast.success(
+          t("botConfig.sourceTested", {
+            name: updatedSource.name,
+            balance: formatPrice(updatedSource.balance_vnd),
+          }),
+        )
+      } catch (error) {
+        if (error instanceof AdminApiError && error.status === 401) {
+          router.replace("/login")
+          return
+        }
+        toast.error(adminErrorText(error, t))
+        await refreshServerSnapshotOnly().catch(() => undefined)
+      } finally {
+        setTestingSourceId(null)
+      }
+    },
+    [botId, formatPrice, refreshServerSnapshotOnly, router, t],
+  )
+
+  const syncSource = useCallback(
+    async (sourceId: number): Promise<SupplierSyncResult | null> => {
+      if (botId === null) {
+        toast.error(t("api.botRequired"))
+        return null
+      }
+
+      setSyncingSourceId(sourceId)
+      try {
+        const result = await adminRequestForBot<SupplierSyncResult>(
+          botId,
+          `/bots/${botId}/sources/${sourceId}/sync`,
+          { method: "POST" },
+        )
+        setServerConfig((prev) =>
+          prev
+            ? {
+                ...prev,
+                sources: prev.sources.map((src) =>
+                  src.id === result.source.id ? result.source : src,
+                ),
+              }
+            : prev,
+        )
+        await Promise.all([refreshServerSnapshotOnly(), refreshSession()])
+        invalidatePaginatedScope(botId)
+        toast.success(
+          t("botConfig.sourceSynced", {
+            name: result.source.name,
+            created: result.created,
+            updated: result.updated,
+            outOfStock: result.out_of_stock,
+            total: result.total_remote,
+          }),
+        )
+        return result
+      } catch (error) {
+        if (error instanceof AdminApiError && error.status === 401) {
+          router.replace("/login")
+          return null
+        }
+        toast.error(adminErrorText(error, t))
+        await refreshServerSnapshotOnly().catch(() => undefined)
+        return null
+      } finally {
+        setSyncingSourceId(null)
+      }
+    },
+    [botId, refreshServerSnapshotOnly, refreshSession, router, t],
+  )
+
   const resetDefaults = useCallback(async () => {
     if (botId === null) return
 
@@ -535,6 +641,7 @@ function ScopedBotConfigProvider({
         { method: "POST" },
       )
       applyFullResponse(updated)
+      invalidatePaginatedScope(botId)
       await refreshSession()
       toast.success(t("botConfig.resetSuccess"))
     } catch (error) {
@@ -599,6 +706,8 @@ function ScopedBotConfigProvider({
       verifying,
       resetting,
       activating,
+      testingSourceId,
+      syncingSourceId,
       isDirty,
       reload,
       updateField,
@@ -606,6 +715,8 @@ function ScopedBotConfigProvider({
       resetTemplates,
       addSource,
       removeSource,
+      testSource,
+      syncSource,
       testTelegramConnection,
       saveConfig,
       resetDefaults,
@@ -622,6 +733,8 @@ function ScopedBotConfigProvider({
       verifying,
       resetting,
       activating,
+      testingSourceId,
+      syncingSourceId,
       isDirty,
       reload,
       updateField,
@@ -629,6 +742,8 @@ function ScopedBotConfigProvider({
       resetTemplates,
       addSource,
       removeSource,
+      testSource,
+      syncSource,
       testTelegramConnection,
       saveConfig,
       resetDefaults,

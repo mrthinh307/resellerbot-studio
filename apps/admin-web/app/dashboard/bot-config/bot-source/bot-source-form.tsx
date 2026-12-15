@@ -11,8 +11,10 @@ import {
   EyeOffIcon,
   KeyRoundIcon,
   Link2Icon,
+  Loader2Icon,
   MegaphoneIcon,
   PackageCheckIcon,
+  PlugZapIcon,
   RadioIcon,
   RefreshCwIcon,
   ShieldAlertIcon,
@@ -185,10 +187,14 @@ export function BotSourceForm() {
     loading,
     loadError,
     saving,
+    testingSourceId,
+    syncingSourceId,
     reload,
     updateField,
     addSource,
     removeSource,
+    testSource,
+    syncSource,
     saveConfig,
   } = useBotConfig()
   const [showToken, setShowToken] = useState(false)
@@ -396,6 +402,10 @@ export function BotSourceForm() {
                 const syncedLabel = source.last_synced_at
                   ? new Date(source.last_synced_at).toLocaleString(localeTag(locale))
                   : t("botSource.neverSynced")
+                const isCanboso = source.provider_type === "canboso_v2"
+                const isTesting = testingSourceId === source.id
+                const isSyncing = syncingSourceId === source.id
+                const isSourceBusy = isTesting || isSyncing
 
                 return (
                   <div
@@ -435,35 +445,69 @@ export function BotSourceForm() {
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <span tabIndex={0} className="inline-flex">
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                disabled
-                                aria-label={`${t("botSource.sync")} — ${t("botSource.syncMilestone4Note")}`}
-                              >
-                                <RefreshCwIcon />
-                                {t("botSource.sync")}
-                              </Button>
-                            </span>
-                          }
-                        />
-                        <TooltipContent>{t("botSource.syncMilestone4Note")}</TooltipContent>
-                      </Tooltip>
+                    <div className="flex flex-wrap shrink-0 items-center gap-2">
+                      {isCanboso ? (
+                        <>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={isSourceBusy}
+                            onClick={() => void testSource(source.id)}
+                          >
+                            {isTesting ? (
+                              <Loader2Icon className="animate-spin" aria-hidden="true" />
+                            ) : (
+                              <PlugZapIcon aria-hidden="true" />
+                            )}
+                            {isTesting ? t("botSource.testing") : t("botSource.testConnection")}
+                          </Button>
+
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={isSourceBusy}
+                            onClick={() => void syncSource(source.id)}
+                          >
+                            <RefreshCwIcon
+                              className={cn(isSyncing && "animate-spin")}
+                              aria-hidden="true"
+                            />
+                            {isSyncing ? t("botSource.syncing") : t("botSource.syncNow")}
+                          </Button>
+                        </>
+                      ) : (
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <span tabIndex={0} className="inline-flex">
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  disabled
+                                  aria-label={`${t("botSource.sync")} — ${t("botSource.syncUnsupportedNote")}`}
+                                >
+                                  <RefreshCwIcon aria-hidden="true" />
+                                  {t("botSource.sync")}
+                                </Button>
+                              </span>
+                            }
+                          />
+                          <TooltipContent>{t("botSource.syncUnsupportedNote")}</TooltipContent>
+                        </Tooltip>
+                      )}
 
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
+                        disabled={isSourceBusy}
                         className="border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive"
                         onClick={() => setSourceToDisconnect(source)}
                       >
-                        <Trash2Icon />
+                        <Trash2Icon aria-hidden="true" />
                         {t("botSource.disconnect")}
                       </Button>
                     </div>
