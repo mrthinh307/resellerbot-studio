@@ -172,6 +172,24 @@ class CatalogProduct(Base):
     __tablename__ = "catalog_products"
     __table_args__ = (
         CheckConstraint("price_vnd > 0", name="ck_catalog_products_price_positive"),
+        CheckConstraint(
+            "pricing_mode IN ('manual', 'markup')",
+            name="ck_catalog_products_pricing_mode",
+        ),
+        CheckConstraint(
+            "stock_quantity IS NULL OR stock_quantity >= 0",
+            name="ck_catalog_products_stock_nonnegative",
+        ),
+        CheckConstraint(
+            "source_price_vnd IS NULL OR source_price_vnd > 0",
+            name="ck_catalog_products_source_price_positive",
+        ),
+        UniqueConstraint(
+            "bot_id",
+            "source_id",
+            "external_product_id",
+            name="uq_catalog_products_bot_source_external",
+        ),
         Index(
             "ix_catalog_products_listing",
             "bot_id",
@@ -180,18 +198,31 @@ class CatalogProduct(Base):
             "sort_order",
             "id",
         ),
+        Index("ix_catalog_products_source_id", "source_id"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     bot_id: Mapped[int] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), nullable=False)
     category_id: Mapped[int] = mapped_column(ForeignKey("catalog_categories.id"))
+    source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("supplier_sources.id", ondelete="SET NULL"), nullable=True
+    )
+    external_product_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    external_product_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    purchase_requirements: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     name_vi: Mapped[str] = mapped_column(String(120))
     name_en: Mapped[str] = mapped_column(String(120))
     description_vi: Mapped[str] = mapped_column(Text, server_default="")
     description_en: Mapped[str] = mapped_column(Text, server_default="")
     price_vnd: Mapped[int] = mapped_column(BigInteger)
+    source_price_vnd: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    stock_quantity: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pricing_mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="manual", server_default="manual"
+    )
     sort_order: Mapped[int] = mapped_column(server_default="0")
     is_visible: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class CatalogAdminAudit(Base):

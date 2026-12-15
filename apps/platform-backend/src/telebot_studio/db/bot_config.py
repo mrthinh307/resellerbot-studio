@@ -13,6 +13,7 @@ from telebot_studio.db.models import (
     CatalogProduct,
     SupplierSource,
 )
+from telebot_studio.suppliers.pricing import calculate_reseller_price_vnd
 
 DEFAULT_COMPLETION_TEMPLATES: dict[str, dict[str, str]] = {
     "email": {
@@ -472,7 +473,26 @@ class BotConfigRepository:
                 bot.telegram_username = None
                 bot.webhook_secret = token_urlsafe(32)
 
+            previous_setting = await session.get(BotSetting, bot_id)
+            previous_markup = (
+                previous_setting.markup_percent if previous_setting is not None else None
+            )
             await _upsert_bot_setting(session, bot_id, state)
+            if state.markup_percent != previous_markup:
+                markup_products = (
+                    await session.scalars(
+                        select(CatalogProduct).where(
+                            CatalogProduct.bot_id == bot_id,
+                            CatalogProduct.pricing_mode == "markup",
+                            CatalogProduct.source_price_vnd.is_not(None),
+                        )
+                    )
+                ).all()
+                for product in markup_products:
+                    if product.source_price_vnd is not None:
+                        product.price_vnd = calculate_reseller_price_vnd(
+                            product.source_price_vnd, state.markup_percent
+                        )
 
         return await self.get_bot_config(bot_id, tenant_id=tenant_id)
 
