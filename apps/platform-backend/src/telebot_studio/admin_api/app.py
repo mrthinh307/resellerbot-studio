@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from secrets import token_urlsafe
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NoReturn
 from urllib.parse import urlsplit
 
 from aiogram import Bot
@@ -61,6 +61,18 @@ from telebot_studio.db.platform import (
     UserCreateStatus,
 )
 from telebot_studio.security.secrets import SecretCipher, mask_secret
+from telebot_studio.suppliers.base import (
+    SupplierAuthError,
+    SupplierError,
+    SupplierNetworkError,
+    SupplierRateLimitError,
+    SupplierUnsupportedError,
+)
+from telebot_studio.suppliers.registry import (
+    SupplierAdapterFactory,
+    default_supplier_adapter_factory,
+)
+from telebot_studio.suppliers.sync import SupplierSyncService
 
 PREFIX = "/api/admin"
 logger = logging.getLogger(__name__)
@@ -322,6 +334,17 @@ class SupplierSourceView(BaseModel):
     balance_vnd: int
     catalog_count: int
     last_synced_at: str | None
+
+
+class SupplierSyncResultView(BaseModel):
+    source: SupplierSourceView
+    created: int
+    updated: int
+    out_of_stock: int
+    total_remote: int
+    balance_vnd: int
+    restock_count: int
+    notifications_sent: int
 
 
 class SupplierSourceCreateForm(BaseModel):
@@ -594,6 +617,8 @@ class ProductForm(BaseModel):
     description_en: str = ""
     price_vnd: StrictInt = Field(ge=1, le=2**63 - 1)
     sort_order: StrictInt = Field(default=0, ge=0, le=2**31 - 1)
+    pricing_mode: Literal["manual", "markup"] | None = None
+    stock_quantity: StrictInt | None = Field(default=None, ge=0, le=2**31 - 1)
 
     @field_validator("name_vi", "name_en")
     @classmethod
@@ -612,6 +637,13 @@ class ProductView(ProductForm):
     category_name_en: str
     category_name_vi: str
     category_is_visible: bool
+    pricing_mode: Literal["manual", "markup"] = "manual"
+    source_id: int | None = None
+    source_name: str | None = None
+    external_product_id: str | None = None
+    external_product_type: str | None = None
+    source_price_vnd: int | None = None
+    last_synced_at: str | None = None
 
 
 class ProductPage(BaseModel):
@@ -651,6 +683,10 @@ def get_token_verifier(request: Request) -> TokenVerifier:
 
 def get_bot_runtime(request: Request) -> BotRuntimeManager:
     return request.app.state.bot_runtime
+
+
+def get_supplier_sync(request: Request) -> SupplierSyncService:
+    return request.app.state.supplier_sync
 
 
 async def _best_effort_runtime_sync(
@@ -732,6 +768,7 @@ SessionsRepo = Annotated[AdminSessionRepository, Depends(get_sessions_repo)]
 Cipher = Annotated[SecretCipher, Depends(get_cipher)]
 Verifier = Annotated[TokenVerifier, Depends(get_token_verifier)]
 BotRuntime = Annotated[BotRuntimeManager, Depends(get_bot_runtime)]
+SupplierSync = Annotated[SupplierSyncService, Depends(get_supplier_sync)]
 
 
 def _user_view(user: PlatformUser) -> PlatformUserView:
@@ -884,6 +921,9 @@ def _category_view(category: CatalogCategory, product_count: int) -> CategoryVie
 
 def _product_view(row: ProductAdminRow) -> ProductView:
     product = row.product
+    pricing_mode: Literal["manual", "markup"] = (
+        "markup" if product.pricing_mode == "markup" else "manual"
+    )
     return ProductView(
         id=product.id,
         category_id=product.category_id,
@@ -897,7 +937,31 @@ def _product_view(row: ProductAdminRow) -> ProductView:
         category_name_en=row.category_name_en,
         category_name_vi=row.category_name_vi,
         category_is_visible=row.category_is_visible,
+        pricing_mode=pricing_mode,
+        stock_quantity=product.stock_quantity,
+        source_id=product.source_id,
+        source_name=row.source_name,
+        external_product_id=product.external_product_id,
+        external_product_type=product.external_product_type,
+        source_price_vnd=product.source_price_vnd,
+        last_synced_at=(
+            product.last_synced_at.isoformat() if product.last_synced_at is not None else None
+        ),
     )
+
+
+def _raise_supplier_http_error(exc: SupplierError) -> NoReturn:
+    if isinstance(exc, (SupplierAuthError, SupplierUnsupportedError)):
+        raise HTTPException(400, detail=exc.code) from None
+    if isinstance(exc, SupplierRateLimitError):
+        raise HTTPException(
+            429,
+            detail=exc.code,
+            headers={"Retry-After": str(exc.retry_after or 12)},
+        ) from None
+    if isinstance(exc, SupplierNetworkError):
+        raise HTTPException(502, detail=exc.code) from None
+    raise HTTPException(502, detail=exc.code) from None
 
 
 async def save_category(
@@ -944,6 +1008,7 @@ def create_app(
     token_verifier: TokenVerifier | None = None,
     bot_factory: Callable[[str], Bot] | None = None,
     webhook_base_url: str | None = None,
+    supplier_adapter_factory: SupplierAdapterFactory | None = None,
 ) -> FastAPI:
     verifier = token_verifier or default_token_verifier
 
@@ -965,6 +1030,11 @@ def create_app(
             app.state.admin_auth = AdminAuth(platform, sessions_repo, settings.encryption_key)
             app.state.catalog = CatalogRepository(sessions)
             app.state.bot_config = BotConfigRepository(sessions)
+            app.state.supplier_sync = SupplierSyncService(
+                sessions,
+                app.state.cipher,
+                adapter_factory=supplier_adapter_factory or default_supplier_adapter_factory,
+            )
             app.state.token_verifier = verifier
             resolved_webhook_url = (
                 (webhook_base_url.strip().rstrip("/") or None)
@@ -1435,6 +1505,61 @@ def create_app(
             raise HTTPException(404, detail="source_not_found")
         return Response(status_code=204)
 
+    @app.post(f"{PREFIX}/bots/{{bot_id}}/sources/{{source_id}}/test")
+    async def test_supplier_source_endpoint(
+        bot_id: BotId,
+        source_id: SourceId,
+        session: Session,
+        supplier_sync: SupplierSync,
+        cipher: Cipher,
+    ) -> SupplierSourceView:
+        try:
+            result, source = await supplier_sync.test_source(
+                bot_id, source_id, tenant_id=_tenant_scope(session)
+            )
+        except SupplierError as exc:
+            _raise_supplier_http_error(exc)
+        if result == SupplierSourceResultStatus.BOT_NOT_FOUND:
+            raise HTTPException(404, detail="bot_not_found")
+        if result == SupplierSourceResultStatus.SOURCE_NOT_FOUND or source is None:
+            raise HTTPException(404, detail="source_not_found")
+        return _supplier_source_view(source, cipher)
+
+    @app.post(f"{PREFIX}/bots/{{bot_id}}/sources/{{source_id}}/sync")
+    async def sync_supplier_source_endpoint(
+        bot_id: BotId,
+        source_id: SourceId,
+        session: Session,
+        supplier_sync: SupplierSync,
+        bot_runtime: BotRuntime,
+        cipher: Cipher,
+    ) -> SupplierSyncResultView:
+        try:
+            result, sync_result = await supplier_sync.sync_source(
+                bot_id,
+                source_id,
+                tenant_id=_tenant_scope(session),
+                actor_user_id=session.user_id,
+                notify_restock=True,
+                bot_runtime=bot_runtime,
+            )
+        except SupplierError as exc:
+            _raise_supplier_http_error(exc)
+        if result == SupplierSourceResultStatus.BOT_NOT_FOUND:
+            raise HTTPException(404, detail="bot_not_found")
+        if result == SupplierSourceResultStatus.SOURCE_NOT_FOUND or sync_result is None:
+            raise HTTPException(404, detail="source_not_found")
+        return SupplierSyncResultView(
+            source=_supplier_source_view(sync_result.source, cipher),
+            created=sync_result.created,
+            updated=sync_result.updated,
+            out_of_stock=sync_result.out_of_stock,
+            total_remote=sync_result.total_remote,
+            balance_vnd=sync_result.balance_vnd,
+            restock_count=len(sync_result.restock_events),
+            notifications_sent=sync_result.notifications_sent,
+        )
+
     @app.post(f"{PREFIX}/bots/{{bot_id}}/activate")
     async def activate_bot_endpoint(
         bot_id: BotId,
@@ -1710,11 +1835,19 @@ def create_app(
         limit: Annotated[int, Query(ge=1, le=100)] = 20,
         status: Literal["all", "published", "hidden"] = "all",
         category_id: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
+        source_id: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
+        stock: Literal["all", "in_stock", "out_of_stock"] = "all",
         q: Annotated[str, Query(max_length=120)] = "",
     ) -> ProductPage:
         is_visible = {"published": True, "hidden": False}.get(status)
         items, total, counts = await catalog.for_bot(active_bot.id).get_admin_product_page(
-            offset=offset, limit=limit, is_visible=is_visible, category_id=category_id, query=q
+            offset=offset,
+            limit=limit,
+            is_visible=is_visible,
+            category_id=category_id,
+            source_id=source_id,
+            stock=stock,
+            query=q,
         )
         return ProductPage(
             items=[_product_view(item) for item in items],
@@ -1727,7 +1860,19 @@ def create_app(
     async def create_product(
         form: ProductForm, session: Session, active_bot: ActiveBot, catalog: Catalog
     ) -> ProductView:
-        change = ProductChange(ProductOperation.CREATE, **form.model_dump())
+        change = ProductChange(
+            ProductOperation.CREATE,
+            category_id=form.category_id,
+            name_vi=form.name_vi,
+            name_en=form.name_en,
+            description_vi=form.description_vi,
+            description_en=form.description_en,
+            price_vnd=form.price_vnd,
+            sort_order=form.sort_order,
+            pricing_mode=form.pricing_mode,
+            stock_quantity=form.stock_quantity,
+            update_stock="stock_quantity" in form.model_fields_set,
+        )
         return await save_product(catalog.for_bot(active_bot.id), session, change)
 
     @app.put(f"{PREFIX}/products/order", status_code=204)
@@ -1778,7 +1923,20 @@ def create_app(
         active_bot: ActiveBot,
         catalog: Catalog,
     ) -> ProductView:
-        change = ProductChange(ProductOperation.EDIT, product_id, **form.model_dump())
+        change = ProductChange(
+            ProductOperation.EDIT,
+            product_id,
+            category_id=form.category_id,
+            name_vi=form.name_vi,
+            name_en=form.name_en,
+            description_vi=form.description_vi,
+            description_en=form.description_en,
+            price_vnd=form.price_vnd,
+            sort_order=form.sort_order,
+            pricing_mode=form.pricing_mode,
+            stock_quantity=form.stock_quantity,
+            update_stock="stock_quantity" in form.model_fields_set,
+        )
         return await save_product(catalog.for_bot(active_bot.id), session, change)
 
     @app.put(f"{PREFIX}/products/{{product_id}}/order")

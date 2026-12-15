@@ -79,7 +79,7 @@ class Migration0006AndHelpersTests(IsolatedAsyncioTestCase):
             async with engine.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0006_supplier_sources",
+                    "0007_supplier_catalog_sync",
                 )
 
                 def _inspect_schema(sync_conn):
@@ -131,7 +131,7 @@ class Migration0006AndHelpersTests(IsolatedAsyncioTestCase):
             async with engine.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0006_supplier_sources",
+                    "0007_supplier_catalog_sync",
                 )
 
     def test_normalize_completion_templates_and_e2e_verifier(self) -> None:

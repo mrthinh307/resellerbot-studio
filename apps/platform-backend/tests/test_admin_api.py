@@ -45,7 +45,7 @@ class SharedDatabaseStartupTests(IsolatedAsyncioTestCase):
             async with api.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0006_supplier_sources",
+                    "0007_supplier_catalog_sync",
                 )
 
 
@@ -334,7 +334,7 @@ class AdminApiTests(TestCase):
             ],
         )
 
-    def test_delete_category_with_products_returns_conflict(self) -> None:
+    def test_delete_category_with_products_cascades_products(self) -> None:
         self.login()
         created = self.client.post(
             CATEGORIES,
@@ -350,29 +350,66 @@ class AdminApiTests(TestCase):
             "VALUES (1, :category_id, 'SP ẩn', 'Hidden item', 50000, :is_visible)",
             {"category_id": category_id, "is_visible": False},
         )
+        product_id = self._db_scalar(
+            "SELECT id FROM catalog_products WHERE bot_id = 1 AND category_id = :category_id",
+            {"category_id": category_id},
+        )
+        self.assertIsNotNone(product_id)
 
-        conflict = self.client.delete(f"{CATEGORIES}/{category_id}", headers=HEADERS)
-        self.assertEqual(conflict.status_code, 409)
-        self.assertEqual(conflict.json(), {"detail": "category_has_products"})
-        self.assertEqual(self.client.get(CATEGORIES).json()["items"][0]["product_count"], 1)
+        # Create another bot with its own category and product to verify strict bot_id isolation
+        self._db_execute(
+            "INSERT INTO bots (id, tenant_id, name, slug, status, enabled_modules) "
+            "VALUES (2, 1, 'Bot Two', 'bot-two', 'draft', '[\"store\"]')"
+        )
+        self._db_execute(
+            "INSERT INTO catalog_categories "
+            "(bot_id, name_vi, name_en, sort_order, is_visible) "
+            "VALUES (2, 'Bot 2 Cat', 'Bot 2 Cat', 1, :is_visible)",
+            {"is_visible": True},
+        )
+        other_category_id = self._db_scalar("SELECT id FROM catalog_categories WHERE bot_id = 2")
+        self._db_execute(
+            "INSERT INTO catalog_products "
+            "(bot_id, category_id, name_vi, name_en, price_vnd, is_visible) "
+            "VALUES (2, :category_id, 'Bot 2 SP', 'Bot 2 Item', 75000, :is_visible)",
+            {"category_id": other_category_id, "is_visible": True},
+        )
 
-        self.assertEqual(
-            self._db_scalar(
-                "SELECT id FROM catalog_categories WHERE id = :id", {"id": category_id}
-            ),
-            category_id,
+        deleted = self.client.delete(f"{CATEGORIES}/{category_id}", headers=HEADERS)
+        self.assertEqual(deleted.status_code, 204)
+        self.assertEqual(self.client.get(CATEGORIES).json()["items"], [])
+        self.assertEqual(self.client.get(PRODUCTS).json()["items"], [])
+
+        self.assertIsNone(
+            self._db_scalar("SELECT id FROM catalog_categories WHERE id = :id", {"id": category_id})
         )
         self.assertEqual(
             self._db_scalar(
                 "SELECT COUNT(*) FROM catalog_products WHERE category_id = :id",
                 {"id": category_id},
             ),
+            0,
+        )
+        self.assertEqual(
+            self._db_scalar("SELECT COUNT(*) FROM catalog_categories WHERE bot_id = 2"),
+            1,
+        )
+        self.assertEqual(
+            self._db_scalar("SELECT COUNT(*) FROM catalog_products WHERE bot_id = 2"),
             1,
         )
         audit = self._db_rows(
-            "SELECT actor_telegram_id, action FROM catalog_admin_audit ORDER BY id"
+            "SELECT actor_telegram_id, action, entity_type, entity_id "
+            "FROM catalog_admin_audit ORDER BY id"
         )
-        self.assertEqual(audit, [(42, "create")])
+        self.assertEqual(
+            audit,
+            [
+                (42, "create", "category", category_id),
+                (42, "delete", "product", product_id),
+                (42, "delete", "category", category_id),
+            ],
+        )
 
     def test_reorder_categories_resolves_ties_and_preserves_other_items(self) -> None:
         self.login()
@@ -464,27 +501,52 @@ class AdminApiTests(TestCase):
             "VALUES (1, :category_id, 'SP', 'Item', 10000, :is_visible)",
             {"category_id": ids[0], "is_visible": True},
         )
-
-        conflict = self.client.post(
-            f"{CATEGORIES}/bulk-delete",
-            headers=HEADERS,
-            json={"category_ids": [ids[0], ids[1]]},
+        product_id = self._db_scalar(
+            "SELECT id FROM catalog_products WHERE bot_id = 1 AND category_id = :category_id",
+            {"category_id": ids[0]},
         )
-        self.assertEqual(conflict.status_code, 409)
-        self.assertEqual(
-            self.client.get(CATEGORIES).json()["counts"],
-            {"all": 3, "published": 2, "hidden": 1},
-        )
+        self.assertIsNotNone(product_id)
 
         deleted = self.client.post(
             f"{CATEGORIES}/bulk-delete",
             headers=HEADERS,
-            json={"category_ids": [ids[1], ids[2]]},
+            json={"category_ids": [ids[0], ids[1]]},
         )
         self.assertEqual(deleted.status_code, 204)
         remaining = self.client.get(CATEGORIES).json()
-        self.assertEqual([item["id"] for item in remaining["items"]], [ids[0]])
-        self.assertEqual(remaining["counts"], {"all": 1, "published": 1, "hidden": 0})
+        self.assertEqual([item["id"] for item in remaining["items"]], [ids[2]])
+        self.assertEqual(remaining["counts"], {"all": 1, "published": 0, "hidden": 1})
+        self.assertEqual(
+            self._db_scalar(
+                "SELECT COUNT(*) FROM catalog_products WHERE category_id IN (:c0, :c1)",
+                {"c0": ids[0], "c1": ids[1]},
+            ),
+            0,
+        )
+
+        delete_audits = self._db_rows(
+            "SELECT actor_telegram_id, action, entity_type, entity_id "
+            "FROM catalog_admin_audit WHERE action = 'delete' ORDER BY id"
+        )
+        self.assertEqual(
+            delete_audits,
+            [
+                (42, "delete", "product", product_id),
+                (42, "delete", "category", ids[0]),
+                (42, "delete", "category", ids[1]),
+            ],
+        )
+
+        deleted_last = self.client.post(
+            f"{CATEGORIES}/bulk-delete",
+            headers=HEADERS,
+            json={"category_ids": [ids[2]]},
+        )
+        self.assertEqual(deleted_last.status_code, 204)
+        self.assertEqual(
+            self.client.get(CATEGORIES).json()["counts"],
+            {"all": 0, "published": 0, "hidden": 0},
+        )
 
     def test_logout_revokes_the_token(self) -> None:
         self.login()
