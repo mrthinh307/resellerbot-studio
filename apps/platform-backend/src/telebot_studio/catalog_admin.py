@@ -101,6 +101,16 @@ def product_sort_order(value: int | str) -> int:
     )
 
 
+def product_stock_quantity(value: int | str) -> int:
+    return _bounded_int(
+        value,
+        minimum=0,
+        maximum=2**31 - 1,
+        max_digits=10,
+        error_message="Invalid stock quantity",
+    )
+
+
 class CategoryValues(TypedDict, total=False):
     name_vi: str
     name_en: str
@@ -117,6 +127,8 @@ class ProductValues(TypedDict, total=False):
     price_vnd: int
     sort_order: int
     is_visible: bool
+    pricing_mode: str
+    stock_quantity: int | None
 
 
 @dataclass(frozen=True)
@@ -154,10 +166,13 @@ class ProductChange:
     description_en: str = ""
     price_vnd: int = 0
     sort_order: int = 0
+    pricing_mode: str | None = None
+    stock_quantity: int | None = None
+    update_stock: bool = False
 
     def values(self) -> ProductValues:
         if self.operation in {ProductOperation.CREATE, ProductOperation.EDIT}:
-            return {
+            values: ProductValues = {
                 "category_id": _bounded_int(
                     self.category_id,
                     minimum=1,
@@ -172,6 +187,17 @@ class ProductChange:
                 "price_vnd": product_price_vnd(self.price_vnd),
                 "sort_order": product_sort_order(self.sort_order),
             }
+            if self.pricing_mode is not None:
+                if self.pricing_mode not in {"manual", "markup"}:
+                    raise ValueError("Invalid pricing mode")
+                values["pricing_mode"] = self.pricing_mode
+            if self.update_stock:
+                values["stock_quantity"] = (
+                    None
+                    if self.stock_quantity is None
+                    else product_stock_quantity(self.stock_quantity)
+                )
+            return values
         if self.operation == ProductOperation.REORDER:
             return {"sort_order": product_sort_order(self.sort_order)}
         if self.operation in {ProductOperation.PUBLISH, ProductOperation.HIDE}:
