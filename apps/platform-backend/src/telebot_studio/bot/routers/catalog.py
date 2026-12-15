@@ -153,7 +153,12 @@ async def _products_screen(
     if not products:
         text = f"{text}\n\n{CATALOG_TEXT[language]['empty_products']}"
     entries = [
-        (product.id, product.name_vi if language == "vi" else product.name_en, product.price_vnd)
+        (
+            product.id,
+            product.name_vi if language == "vi" else product.name_en,
+            product.price_vnd,
+            product.stock_quantity,
+        )
         for product in products[:PAGE_SIZE]
     ]
     keyboard = catalog_products_keyboard(language, entries, navigation, len(products) > PAGE_SIZE)
@@ -176,8 +181,18 @@ async def _send_product_details(
         name, description = product.name_vi, product.description_vi
     else:
         name, description = product.name_en, product.description_en
+    labels = CATALOG_TEXT[language]
     price = catalog_price(language, product.price_vnd)
-    text = f"📦 {name[:120]}\n{CATALOG_TEXT[language]['price']}: {price}"
+    lines = [
+        f"📦 {name[:120]}",
+        f"{labels['price']}: {price}",
+    ]
+    if product.stock_quantity is not None:
+        stock_value = (
+            labels["out_of_stock"] if product.stock_quantity <= 0 else str(product.stock_quantity)
+        )
+        lines.append(f"{labels['stock']}: {stock_value}")
+    text = "\n".join(lines)
     if description:
         text = f"{text}\n\n{description[:3000]}"
     await callback.message.answer(text)

@@ -19,6 +19,7 @@ from telebot_studio.config import (
     load_encryption_key,
     load_owner_telegram_id,
     load_polling_reconcile_interval,
+    load_supplier_sync_interval,
 )
 from telebot_studio.db.catalog import CatalogRepository
 from telebot_studio.db.engine import database_engine
@@ -44,6 +45,12 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Seconds between database reconciliation checks (minimum 3.0).",
     )
     parser.add_argument(
+        "--supplier-sync-interval",
+        type=float,
+        default=None,
+        help="Seconds between supplier catalog auto-syncs (0 disables, or >= 30.0).",
+    )
+    parser.add_argument(
         "--legacy-env",
         action="store_true",
         help="Run a single bot using BOT_TOKEN from .env bound to bot_id=1.",
@@ -55,6 +62,11 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         not math.isfinite(args.reconcile_interval) or args.reconcile_interval < 3.0
     ):
         parser.error("--reconcile-interval must be a finite number >= 3.0.")
+    if args.supplier_sync_interval is not None and (
+        not math.isfinite(args.supplier_sync_interval)
+        or (args.supplier_sync_interval != 0.0 and args.supplier_sync_interval < 30.0)
+    ):
+        parser.error("--supplier-sync-interval must be 0 or a finite number >= 30.0.")
     return args
 
 
@@ -93,7 +105,12 @@ async def _run_legacy_env() -> None:
         ) from None
 
 
-async def _run_multi_polling(*, bot_id: int | None, reconcile_interval: float) -> None:
+async def _run_multi_polling(
+    *,
+    bot_id: int | None,
+    reconcile_interval: float,
+    supplier_sync_interval: float,
+) -> None:
     database_url = load_database_url()
     cipher = SecretCipher(load_encryption_key())
     async with database_engine(database_url) as engine:
@@ -104,6 +121,7 @@ async def _run_multi_polling(*, bot_id: int | None, reconcile_interval: float) -
             cipher,
             bot_id=bot_id,
             reconcile_interval=reconcile_interval,
+            supplier_sync_interval=supplier_sync_interval,
         )
         await runner.run_forever()
 
@@ -119,9 +137,15 @@ async def main(argv: Sequence[str] | None = None) -> None:
         if args.reconcile_interval is not None
         else load_polling_reconcile_interval()
     )
+    supplier_sync_interval = (
+        args.supplier_sync_interval
+        if args.supplier_sync_interval is not None
+        else load_supplier_sync_interval()
+    )
     await _run_multi_polling(
         bot_id=args.bot_id,
         reconcile_interval=reconcile_interval,
+        supplier_sync_interval=supplier_sync_interval,
     )
 
 

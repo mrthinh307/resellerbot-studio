@@ -2,6 +2,7 @@ import asyncio
 import hmac
 import inspect
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -25,6 +26,8 @@ from telebot_studio.bot.dispatcher import create_dispatcher
 from telebot_studio.db.bot_config import ActiveRuntimeBot, BotConfigRepository
 from telebot_studio.db.models import BotInstance, BotSetting
 from telebot_studio.security.secrets import SecretCipher
+from telebot_studio.suppliers.base import SupplierError, SupplierRateLimitError
+from telebot_studio.suppliers.sync import SupplierSyncService
 
 logger = logging.getLogger(__name__)
 
@@ -258,6 +261,8 @@ class MultiPollingRunner:
         *,
         bot_id: int | None = None,
         reconcile_interval: float = 15.0,
+        supplier_sync_interval: float = 300.0,
+        supplier_sync_service: SupplierSyncService | None = None,
         bot_factory: Callable[[str], Bot] = Bot,
         runtime_manager: BotRuntimeManager | None = None,
         poll_timeout: int = 30,
@@ -268,6 +273,9 @@ class MultiPollingRunner:
         self._config_repo = BotConfigRepository(session_factory)
         self._target_bot_id = bot_id
         self._reconcile_interval = reconcile_interval
+        self._supplier_sync_interval = supplier_sync_interval
+        self._supplier_sync = supplier_sync_service or SupplierSyncService(session_factory, cipher)
+        self._source_cooldown_until: dict[int, float] = {}
         self._poll_timeout = poll_timeout
         self._workers: dict[int, _ManagedBotWorker] = {}
         self._invalid_token_by_bot: dict[int, str] = {}
@@ -505,12 +513,57 @@ class MultiPollingRunner:
                 task=task,
             )
 
+    async def sync_suppliers_once(self) -> None:
+        targets = await self._supplier_sync.list_auto_sync_targets(bot_id=self._target_bot_id)
+        now = time.monotonic()
+        for target_bot_id, source_id in targets:
+            cooldown_until = self._source_cooldown_until.get(source_id, 0.0)
+            if now < cooldown_until:
+                continue
+            try:
+                await self._supplier_sync.sync_source(
+                    target_bot_id,
+                    source_id,
+                    notify_restock=True,
+                    bot_runtime=self._runtime,
+                )
+            except SupplierRateLimitError as exc:
+                retry_after = max(1, exc.retry_after or 12)
+                self._source_cooldown_until[source_id] = time.monotonic() + float(retry_after)
+                logger.warning(
+                    "Supplier source %s for bot %s rate limited; cooling down for %ss.",
+                    source_id,
+                    target_bot_id,
+                    retry_after,
+                )
+            except SupplierError as exc:
+                logger.warning(
+                    "Supplier auto-sync failed for bot %s source %s (%s).",
+                    target_bot_id,
+                    source_id,
+                    exc.code,
+                )
+            except Exception:
+                logger.exception(
+                    "Unexpected error during supplier auto-sync for bot %s source %s.",
+                    target_bot_id,
+                    source_id,
+                )
+            else:
+                self._source_cooldown_until.pop(source_id, None)
+
+    async def _supplier_sync_loop(self) -> None:
+        while True:
+            await self.sync_suppliers_once()
+            await asyncio.sleep(self._supplier_sync_interval)
+
     async def stop(self) -> None:
         for bot_id in list(self._workers):
             await self._stop_worker(bot_id)
         await self._runtime.close()
 
     async def run_forever(self) -> None:
+        sync_task: asyncio.Task[None] | None = None
         try:
             await self.reconcile_once()
             if not self._workers:
@@ -522,8 +575,21 @@ class MultiPollingRunner:
                     "Activate a bot in the Admin Portal or pass --legacy-env to poll from .env.",
                     scope,
                 )
+            if self._supplier_sync_interval > 0:
+                sync_task = asyncio.create_task(
+                    self._supplier_sync_loop(), name="telebot-supplier-sync"
+                )
             while True:
                 await asyncio.sleep(self._reconcile_interval)
                 await self.reconcile_once()
         finally:
+            if sync_task is not None:
+                if not sync_task.done():
+                    sync_task.cancel()
+                try:
+                    await sync_task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    logger.exception("Supplier sync loop exited with error")
             await self.stop()

@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from enum import StrEnum
 
 from aiogram.filters.callback_data import CallbackData
@@ -163,24 +164,40 @@ def catalog_categories_keyboard(
     return _catalog_keyboard(language, rows, navigation, has_next)
 
 
+def _format_product_button_label(
+    language: str, name: str, price_vnd: int, stock_quantity: int | None
+) -> str:
+    price_text = catalog_price(language, price_vnd)
+    if stock_quantity is None:
+        return f"{_short_label(name, 36)} · {price_text}"
+    labels = CATALOG_TEXT[language]
+    stock_badge = (
+        labels["out_of_stock"] if stock_quantity <= 0 else f"{labels['stock']}: {stock_quantity}"
+    )
+    return f"{_short_label(name, 28)} · {price_text} · {stock_badge}"
+
+
 def catalog_products_keyboard(
     language: str,
-    products: list[tuple[int, str, int]],
+    products: Sequence[tuple[int, str, int] | tuple[int, str, int, int | None]],
     navigation: CatalogButton,
     has_next: bool,
 ) -> InlineKeyboardMarkup:
-    rows = [
-        [
-            _catalog_button(
-                f"{_short_label(name, 36)} · {catalog_price(language, price_vnd)}",
-                CatalogButton(
-                    action=CatalogAction.PRODUCT,
-                    item_id=product_id,
-                ),
-            )
-        ]
-        for product_id, name, price_vnd in products
-    ]
+    rows = []
+    for item in products:
+        product_id, name, price_vnd = item[0], item[1], item[2]
+        stock_quantity = item[3] if len(item) > 3 else None
+        rows.append(
+            [
+                _catalog_button(
+                    _format_product_button_label(language, name, price_vnd, stock_quantity),
+                    CatalogButton(
+                        action=CatalogAction.PRODUCT,
+                        item_id=product_id,
+                    ),
+                )
+            ]
+        )
     back = _catalog_button(
         CATALOG_TEXT[language]["back_categories"],
         CatalogButton(action=CatalogAction.CATEGORIES, page=navigation.category_page),
