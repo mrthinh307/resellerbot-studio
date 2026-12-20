@@ -1,9 +1,10 @@
+import asyncio
 import base64
 import binascii
 import logging
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from secrets import token_urlsafe
 from typing import Annotated, Literal, NoReturn
@@ -16,11 +17,21 @@ from cryptography.fernet import InvalidToken
 from fastapi import Body, Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictInt, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StrictBool,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from telebot_studio.admin_api.auth import COOKIE_NAME, SESSION_TTL, AdminAuth, hash_password
+from telebot_studio.admin_api.bot_menu import install_menu_routes
 from telebot_studio.admin_api.settings import AdminSettings, load_admin_settings
 from telebot_studio.bot.runtime import BotRuntimeManager, WebhookDispatchStatus
 from telebot_studio.catalog_admin import (
@@ -41,6 +52,7 @@ from telebot_studio.db.bot_config import (
     BotSetupProgress,
     SupplierSourceResultStatus,
 )
+from telebot_studio.db.bot_menu import BotMenuRepository
 from telebot_studio.db.catalog import (
     CatalogRepository,
     CategoryDeleteResult,
@@ -68,11 +80,17 @@ from telebot_studio.suppliers.base import (
     SupplierRateLimitError,
     SupplierUnsupportedError,
 )
+from telebot_studio.suppliers.grouping import (
+    DIGITAL_AI_GROUPING_PRESET,
+    CategoryGroupingConfig,
+    CategoryGroupingRule,
+    parse_grouping_config,
+)
 from telebot_studio.suppliers.registry import (
     SupplierAdapterFactory,
     default_supplier_adapter_factory,
 )
-from telebot_studio.suppliers.sync import SupplierSyncService
+from telebot_studio.suppliers.sync import GroupingBucketSummary, SupplierSyncService
 
 PREFIX = "/api/admin"
 logger = logging.getLogger(__name__)
@@ -323,6 +341,83 @@ class BotSetupProgressView(BaseModel):
     is_active: bool
 
 
+SupplierProviderType = Literal["auto", "canboso_v2", "internal_source_v1", "generic_rest"]
+
+
+class CategoryGroupingRuleView(BaseModel):
+    id: str
+    category_name_vi: str
+    category_name_en: str
+    keywords: list[str]
+    product_types: list[str]
+
+
+class CategoryGroupingConfigView(BaseModel):
+    fallback_category_vi: str
+    fallback_category_en: str
+    rules: list[CategoryGroupingRuleView]
+
+
+class CategoryGroupingRuleForm(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    category_name_vi: str = Field(min_length=1, max_length=120)
+    category_name_en: str = Field(min_length=1, max_length=120)
+    keywords: list[str] = Field(default_factory=list, max_length=50)
+    product_types: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("id")
+    @classmethod
+    def validate_id(cls, value: str) -> str:
+        return _validate_nonempty_name(value, max_len=64)
+
+    @field_validator("category_name_vi", "category_name_en")
+    @classmethod
+    def validate_category_name(cls, value: str) -> str:
+        return _validate_nonempty_name(value, max_len=120)
+
+    @field_validator("keywords")
+    @classmethod
+    def validate_keywords(cls, value: list[str]) -> list[str]:
+        return [item.strip()[:120] for item in value if item.strip()]
+
+    @field_validator("product_types")
+    @classmethod
+    def validate_product_types(cls, value: list[str]) -> list[str]:
+        return [item.strip()[:32] for item in value if item.strip()]
+
+    @model_validator(mode="after")
+    def validate_criteria(self) -> "CategoryGroupingRuleForm":
+        if not self.keywords and not self.product_types:
+            raise ValueError("Rule must include at least one keyword or product_type")
+        return self
+
+
+class CategoryGroupingConfigForm(BaseModel):
+    fallback_category_vi: str = Field(default="📦 Sản phẩm khác", min_length=1, max_length=120)
+    fallback_category_en: str = Field(default="📦 Other Products", min_length=1, max_length=120)
+    rules: list[CategoryGroupingRuleForm] = Field(default_factory=list, max_length=120)
+
+    @field_validator("fallback_category_vi", "fallback_category_en")
+    @classmethod
+    def validate_fallback_name(cls, value: str) -> str:
+        return _validate_nonempty_name(value, max_len=120)
+
+
+class GroupingBucketView(BaseModel):
+    category_name_vi: str
+    category_name_en: str
+    matched_count: int
+    is_fallback: bool
+    sample_products: list[str]
+
+
+class GroupingPreviewView(BaseModel):
+    total_products: int
+    locked_count: int
+    unmatched_count: int
+    buckets: list[GroupingBucketView]
+
+
 class SupplierSourceView(BaseModel):
     id: int
     bot_id: int
@@ -334,6 +429,15 @@ class SupplierSourceView(BaseModel):
     balance_vnd: int
     catalog_count: int
     last_synced_at: str | None
+    category_rules: CategoryGroupingConfigView | None = None
+
+
+class GroupingApplyView(BaseModel):
+    source: SupplierSourceView
+    moved_count: int
+    locked_count: int
+    categories_created: int
+    buckets: list[GroupingBucketView]
 
 
 class SupplierSyncResultView(BaseModel):
@@ -349,7 +453,7 @@ class SupplierSyncResultView(BaseModel):
 
 class SupplierSourceCreateForm(BaseModel):
     name: str
-    provider_type: str = "canboso_v2"
+    provider_type: SupplierProviderType = "auto"
     api_url: str
     api_key: SecretStr = Field(min_length=1, max_length=512)
     status: Literal["connected", "paused", "error", "disabled"] = "connected"
@@ -359,15 +463,10 @@ class SupplierSourceCreateForm(BaseModel):
     def validate_name(cls, value: str) -> str:
         return _validate_nonempty_name(value)
 
-    @field_validator("provider_type")
-    @classmethod
-    def validate_provider_type(cls, value: str) -> str:
-        return _validate_nonempty_name(value, max_len=32)
-
 
 class SupplierSourceUpdateForm(BaseModel):
     name: str
-    provider_type: str = "canboso_v2"
+    provider_type: SupplierProviderType = "auto"
     api_url: str
     api_key: SecretStr | None = Field(default=None, max_length=512)
     status: Literal["connected", "paused", "error", "disabled"] = "connected"
@@ -376,11 +475,6 @@ class SupplierSourceUpdateForm(BaseModel):
     @classmethod
     def validate_name(cls, value: str) -> str:
         return _validate_nonempty_name(value)
-
-    @field_validator("provider_type")
-    @classmethod
-    def validate_provider_type(cls, value: str) -> str:
-        return _validate_nonempty_name(value, max_len=32)
 
 
 class BotSettingsView(BaseModel):
@@ -397,6 +491,9 @@ class BotSettingsView(BaseModel):
     markup_percent: int | None
     base_currency: str
     sync_source_notifications: bool
+    auto_sync_catalog: bool
+    catalog_category_rows: int
+    catalog_category_columns: int
     require_channel_join: bool
     restock_notifications: bool
     broadcast_mirroring: bool
@@ -422,12 +519,21 @@ class BotConfigUpdateForm(BaseModel):
     markup_percent: StrictInt | None = Field(default=None, ge=0, le=1000)
     base_currency: str = Field(default="locale_default", max_length=24)
     sync_source_notifications: StrictBool = True
+    auto_sync_catalog: StrictBool = True
+    catalog_category_rows: StrictInt = Field(default=4, ge=1, le=100)
+    catalog_category_columns: StrictInt = Field(default=2, ge=1, le=10)
     require_channel_join: StrictBool = False
     restock_notifications: StrictBool = False
     broadcast_mirroring: StrictBool = False
     owner_order_alerts: StrictBool = True
     show_api_key_button: StrictBool = True
     completion_templates: dict[str, dict[str, str]] | None = None
+
+    @model_validator(mode="after")
+    def validate_category_grid(self) -> "BotConfigUpdateForm":
+        if self.catalog_category_rows * self.catalog_category_columns > 100:
+            raise ValueError("Category grid cannot show more than 100 buttons per page")
+        return self
 
 
 class BotConfigView(BaseModel):
@@ -643,6 +749,7 @@ class ProductView(ProductForm):
     external_product_id: str | None = None
     external_product_type: str | None = None
     source_price_vnd: int | None = None
+    category_locked: bool = False
     last_synced_at: str | None = None
 
 
@@ -840,7 +947,55 @@ def _bot_view(row: BotWithCounts, cipher: SecretCipher) -> BotView:
     )
 
 
+def _grouping_config_view(config: CategoryGroupingConfig) -> CategoryGroupingConfigView:
+    return CategoryGroupingConfigView(
+        fallback_category_vi=config.fallback_category_vi,
+        fallback_category_en=config.fallback_category_en,
+        rules=[
+            CategoryGroupingRuleView(
+                id=rule.id,
+                category_name_vi=rule.category_name_vi,
+                category_name_en=rule.category_name_en,
+                keywords=list(rule.keywords),
+                product_types=list(rule.product_types),
+            )
+            for rule in config.rules
+        ],
+    )
+
+
+def _form_to_grouping_config(form: CategoryGroupingConfigForm) -> CategoryGroupingConfig:
+    return CategoryGroupingConfig(
+        fallback_category_vi=form.fallback_category_vi,
+        fallback_category_en=form.fallback_category_en,
+        rules=tuple(
+            CategoryGroupingRule(
+                id=rule.id,
+                category_name_vi=rule.category_name_vi,
+                category_name_en=rule.category_name_en,
+                keywords=tuple(rule.keywords),
+                product_types=tuple(rule.product_types),
+            )
+            for rule in form.rules
+        ),
+    )
+
+
+def _grouping_bucket_views(buckets: list[GroupingBucketSummary]) -> list[GroupingBucketView]:
+    return [
+        GroupingBucketView(
+            category_name_vi=bucket.category_name_vi,
+            category_name_en=bucket.category_name_en,
+            matched_count=bucket.matched_count,
+            is_fallback=bucket.is_fallback,
+            sample_products=list(bucket.sample_products),
+        )
+        for bucket in buckets
+    ]
+
+
 def _supplier_source_view(source: SupplierSource, cipher: SecretCipher) -> SupplierSourceView:
+    parsed_rules = parse_grouping_config(source.category_rules)
     return SupplierSourceView(
         id=source.id,
         bot_id=source.bot_id,
@@ -854,6 +1009,7 @@ def _supplier_source_view(source: SupplierSource, cipher: SecretCipher) -> Suppl
         last_synced_at=(
             source.last_synced_at.isoformat() if source.last_synced_at is not None else None
         ),
+        category_rules=_grouping_config_view(parsed_rules) if parsed_rules is not None else None,
     )
 
 
@@ -885,6 +1041,9 @@ def _bot_config_view(snapshot: BotConfigSnapshot, cipher: SecretCipher) -> BotCo
             markup_percent=cfg.markup_percent,
             base_currency=cfg.base_currency,
             sync_source_notifications=cfg.sync_source_notifications,
+            auto_sync_catalog=cfg.auto_sync_catalog,
+            catalog_category_rows=cfg.catalog_category_rows,
+            catalog_category_columns=cfg.catalog_category_columns,
             require_channel_join=cfg.require_channel_join,
             restock_notifications=cfg.restock_notifications,
             broadcast_mirroring=cfg.broadcast_mirroring,
@@ -944,6 +1103,7 @@ def _product_view(row: ProductAdminRow) -> ProductView:
         external_product_id=product.external_product_id,
         external_product_type=product.external_product_type,
         source_price_vnd=product.source_price_vnd,
+        category_locked=bool(product.category_locked),
         last_synced_at=(
             product.last_synced_at.isoformat() if product.last_synced_at is not None else None
         ),
@@ -951,7 +1111,7 @@ def _product_view(row: ProductAdminRow) -> ProductView:
 
 
 def _raise_supplier_http_error(exc: SupplierError) -> NoReturn:
-    if isinstance(exc, (SupplierAuthError, SupplierUnsupportedError)):
+    if isinstance(exc, (SupplierAuthError, SupplierUnsupportedError)) or exc.status_code == 400:
         raise HTTPException(400, detail=exc.code) from None
     if isinstance(exc, SupplierRateLimitError):
         raise HTTPException(
@@ -1030,6 +1190,7 @@ def create_app(
             app.state.admin_auth = AdminAuth(platform, sessions_repo, settings.encryption_key)
             app.state.catalog = CatalogRepository(sessions)
             app.state.bot_config = BotConfigRepository(sessions)
+            app.state.bot_menus = BotMenuRepository(sessions)
             app.state.supplier_sync = SupplierSyncService(
                 sessions,
                 app.state.cipher,
@@ -1048,12 +1209,22 @@ def create_app(
                 bot_factory=bot_factory or Bot,
             )
             app.state.bot_runtime = bot_runtime
+            menu_retry = None
+            if bot_runtime.webhook_base_url:
+                menu_retry = asyncio.create_task(
+                    bot_runtime.run_menu_reconciliation(), name="telebot-menu-sync"
+                )
             try:
                 yield
             finally:
+                if menu_retry is not None:
+                    menu_retry.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await menu_retry
                 await bot_runtime.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    install_menu_routes(app, PREFIX, resolve_active_bot)
 
     @app.middleware("http")
     async def protect_writes(request: Request, call_next) -> Response:
@@ -1395,6 +1566,9 @@ def create_app(
             markup_percent=form.markup_percent,
             base_currency=form.base_currency.strip() or "locale_default",
             sync_source_notifications=form.sync_source_notifications,
+            auto_sync_catalog=form.auto_sync_catalog,
+            catalog_category_rows=form.catalog_category_rows,
+            catalog_category_columns=form.catalog_category_columns,
             require_channel_join=form.require_channel_join,
             restock_notifications=form.restock_notifications,
             broadcast_mirroring=form.broadcast_mirroring,
@@ -1436,26 +1610,59 @@ def create_app(
             )
         return _bot_config_view(snapshot, cipher)
 
+    @app.get(f"{PREFIX}/bots/{{bot_id}}/sources/grouping-preset")
+    async def get_grouping_preset_endpoint(
+        bot_id: BotId,
+        session: Session,
+        bot_config: BotConfig,
+    ) -> CategoryGroupingConfigView:
+        snapshot = await bot_config.get_bot_config(bot_id, tenant_id=_tenant_scope(session))
+        if snapshot is None:
+            raise HTTPException(404, detail="bot_not_found")
+        return _grouping_config_view(DIGITAL_AI_GROUPING_PRESET)
+
     @app.post(f"{PREFIX}/bots/{{bot_id}}/sources", status_code=201)
     async def create_supplier_source_endpoint(
         bot_id: BotId,
         form: SupplierSourceCreateForm,
         session: Session,
         bot_config: BotConfig,
+        supplier_sync: SupplierSync,
         cipher: Cipher,
     ) -> SupplierSourceView:
         api_url = _validate_http_url(form.api_url)
         raw_api_key = form.api_key.get_secret_value().strip()
         if not raw_api_key:
             raise HTTPException(400, detail="invalid_api_key")
+        scope_tenant_id = _tenant_scope(session)
+        existing_bot = await bot_config.get_bot_config(bot_id, tenant_id=scope_tenant_id)
+        if existing_bot is None:
+            raise HTTPException(404, detail="bot_not_found")
+
+        provider_type = form.provider_type
+        balance_vnd = 0
+        status = form.status
+        if provider_type == "auto":
+            try:
+                detected_provider, detected_balance = await supplier_sync.detect_provider(
+                    api_url, raw_api_key
+                )
+            except SupplierError:
+                provider_type = "auto"
+            else:
+                provider_type = detected_provider
+                balance_vnd = detected_balance.balance_vnd
+                status = "connected"
+
         source = await bot_config.create_supplier_source(
             bot_id,
-            tenant_id=_tenant_scope(session),
+            tenant_id=scope_tenant_id,
             name=form.name,
-            provider_type=form.provider_type,
+            provider_type=provider_type,
             api_url=api_url,
             api_key_encrypted=cipher.encrypt(raw_api_key),
-            status=form.status,
+            status=status,
+            balance_vnd=balance_vnd,
         )
         if source is None:
             raise HTTPException(404, detail="bot_not_found")
@@ -1560,6 +1767,59 @@ def create_app(
             notifications_sent=sync_result.notifications_sent,
         )
 
+    @app.post(f"{PREFIX}/bots/{{bot_id}}/sources/{{source_id}}/grouping/preview")
+    async def preview_supplier_grouping_endpoint(
+        bot_id: BotId,
+        source_id: SourceId,
+        form: CategoryGroupingConfigForm,
+        session: Session,
+        supplier_sync: SupplierSync,
+    ) -> GroupingPreviewView:
+        result, preview = await supplier_sync.preview_grouping(
+            bot_id,
+            source_id,
+            _form_to_grouping_config(form),
+            tenant_id=_tenant_scope(session),
+        )
+        if result == SupplierSourceResultStatus.BOT_NOT_FOUND:
+            raise HTTPException(404, detail="bot_not_found")
+        if result == SupplierSourceResultStatus.SOURCE_NOT_FOUND or preview is None:
+            raise HTTPException(404, detail="source_not_found")
+        return GroupingPreviewView(
+            total_products=preview.total_products,
+            locked_count=preview.locked_count,
+            unmatched_count=preview.unmatched_count,
+            buckets=_grouping_bucket_views(preview.buckets),
+        )
+
+    @app.post(f"{PREFIX}/bots/{{bot_id}}/sources/{{source_id}}/grouping/apply")
+    async def apply_supplier_grouping_endpoint(
+        bot_id: BotId,
+        source_id: SourceId,
+        form: CategoryGroupingConfigForm,
+        session: Session,
+        supplier_sync: SupplierSync,
+        cipher: Cipher,
+    ) -> GroupingApplyView:
+        result, applied = await supplier_sync.apply_grouping(
+            bot_id,
+            source_id,
+            _form_to_grouping_config(form),
+            tenant_id=_tenant_scope(session),
+            actor_user_id=session.user_id,
+        )
+        if result == SupplierSourceResultStatus.BOT_NOT_FOUND:
+            raise HTTPException(404, detail="bot_not_found")
+        if result == SupplierSourceResultStatus.SOURCE_NOT_FOUND or applied is None:
+            raise HTTPException(404, detail="source_not_found")
+        return GroupingApplyView(
+            source=_supplier_source_view(applied.source, cipher),
+            moved_count=applied.moved_count,
+            locked_count=applied.locked_count,
+            categories_created=applied.categories_created,
+            buckets=_grouping_bucket_views(applied.buckets),
+        )
+
     @app.post(f"{PREFIX}/bots/{{bot_id}}/activate")
     async def activate_bot_endpoint(
         bot_id: BotId,
@@ -1575,14 +1835,9 @@ def create_app(
         if status == BotActivateStatus.SETUP_INCOMPLETE or snapshot is None:
             raise HTTPException(409, detail="setup_incomplete")
         if bot_runtime.webhook_base_url:
-            try:
-                await bot_runtime.sync_bot_runtime(bot_id, tenant_id=scope_tenant_id)
-            except Exception:
-                logger.warning(
-                    "Best-effort runtime sync failed after activating bot %s.",
-                    bot_id,
-                    exc_info=True,
-                )
+            await _best_effort_runtime_sync(
+                bot_runtime, bot_id, tenant_id=scope_tenant_id, reason="activation"
+            )
         return _bot_config_view(snapshot, cipher)
 
     @app.post(f"{PREFIX}/bots/{{bot_id}}/runtime/sync", response_model=RuntimeSyncView)

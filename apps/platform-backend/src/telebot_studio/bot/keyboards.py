@@ -7,6 +7,7 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     KeyboardButton,
     ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
 )
 from pydantic import Field
 
@@ -16,22 +17,28 @@ from telebot_studio.bot.localization import (
     CATALOG_TEXT,
     CHANNEL_GATE_TEXT,
     MENU_LABELS,
-    QUICK_MENU_LABELS,
     QUICK_MENU_PLACEHOLDER,
     catalog_price,
 )
 from telebot_studio.db.models import CatalogCategory
+from telebot_studio.menu.schemas import MenuButton
 
-QUICK_MENU_ROWS = (("shop", "support"), ("wallet", "api"), ("warranty",))
-QUICK_MENU_DESTINATIONS = {
-    labels[destination]: destination
-    for labels in QUICK_MENU_LABELS.values()
-    for row in QUICK_MENU_ROWS
-    for destination in row
-}
-PRODUCT_SHORTCUT_LABELS = {
-    label for label, destination in QUICK_MENU_DESTINATIONS.items() if destination == "shop"
-}
+
+def menu_callback(button: MenuButton, ctx: BotContext) -> str:
+    if ctx.menu_version == 0:
+        destination = (
+            "shop" if button.action.type == "store.catalog" else button.action.type.split(".")[1]
+        )
+        return f"menu:{destination}"
+    return f"mb:{ctx.menu_version}:{button.id}"
+
+
+def menu_url(button: MenuButton, ctx: BotContext) -> str | None:
+    return ctx.channel_url if button.action.type == "core.channel" else button.action.url
+
+
+def link_keyboard(text: str, url: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=text, url=url)]])
 
 
 class CatalogAction(StrEnum):
@@ -150,7 +157,12 @@ def admin_confirmation_keyboard(language: str, token: str) -> InlineKeyboardMark
 
 
 def catalog_categories_keyboard(
-    language: str, categories: list[tuple[int, str]], page: int, has_next: bool
+    language: str,
+    categories: list[tuple[int, str]],
+    page: int,
+    has_next: bool,
+    *,
+    columns: int = 2,
 ) -> InlineKeyboardMarkup:
     buttons = [
         _catalog_button(
@@ -159,7 +171,7 @@ def catalog_categories_keyboard(
         )
         for category_id, name in categories
     ]
-    rows = [buttons[index : index + 2] for index in range(0, len(buttons), 2)]
+    rows = [buttons[index : index + columns] for index in range(0, len(buttons), columns)]
     navigation = CatalogButton(action=CatalogAction.CATEGORIES, page=page)
     return _catalog_keyboard(language, rows, navigation, has_next)
 
@@ -237,24 +249,25 @@ def _short_label(name: str, limit: int) -> str:
 
 
 def quick_menu_keyboard(
-    language: str, *, show_api_key_button: bool = True, store_enabled: bool = True
-) -> ReplyKeyboardMarkup:
-    labels = QUICK_MENU_LABELS[language]
-    hidden: set[str] = set()
-    if not show_api_key_button:
-        hidden.add("api")
-    if not store_enabled:
-        hidden.update({"shop", "wallet"})
+    language: str,
+    ctx: BotContext | None = None,
+    *,
+    show_api_key_button: bool = True,
+    store_enabled: bool = True,
+) -> ReplyKeyboardMarkup | ReplyKeyboardRemove:
+    if ctx is None:
+        ctx = BotContext(
+            show_api_key_button=show_api_key_button,
+            enabled_modules=("store",) if store_enabled else (),
+        )
     keyboard = [
-        [
-            KeyboardButton(text=labels[destination])
-            for destination in row
-            if destination not in hidden
-        ]
-        for row in QUICK_MENU_ROWS
+        [KeyboardButton(text=getattr(button.label, language)) for button in row]
+        for row in ctx.menu_rows(inline=False)
     ]
+    if not keyboard:
+        return ReplyKeyboardRemove()
     return ReplyKeyboardMarkup(
-        keyboard=[row for row in keyboard if row],
+        keyboard=keyboard,
         resize_keyboard=True,
         is_persistent=True,
         input_field_placeholder=QUICK_MENU_PLACEHOLDER[language],
@@ -273,30 +286,21 @@ def language_keyboard(back_language: str | None = None) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def main_menu_keyboard(language: str, ctx: BotContext) -> InlineKeyboardMarkup:
-    labels = MENU_LABELS[language]
-    store_enabled = ctx.has_module("store")
-    rows: list[list[InlineKeyboardButton]] = []
-    if store_enabled:
-        rows.append([InlineKeyboardButton(text=labels["shop"], callback_data="menu:shop")])
-    row2 = [InlineKeyboardButton(text=labels["profile"], callback_data="menu:profile")]
-    if store_enabled:
-        row2.append(InlineKeyboardButton(text=labels["wallet"], callback_data="menu:wallet"))
-    rows.append(row2)
-    row3 = []
-    if store_enabled:
-        row3.append(InlineKeyboardButton(text=labels["orders"], callback_data="menu:orders"))
-    row3.append(InlineKeyboardButton(text=labels["warranty"], callback_data="menu:warranty"))
-    rows.append(row3)
-    row4 = [InlineKeyboardButton(text=labels["support"], callback_data="menu:support")]
-    if ctx.show_api_key_button:
-        row4.append(InlineKeyboardButton(text=labels["api"], callback_data="menu:api"))
-    rows.append(row4)
-    row5 = [InlineKeyboardButton(text=labels["language"], callback_data="menu:language")]
-    if ctx.channel_url:
-        row5.append(InlineKeyboardButton(text=labels["channel"], url=ctx.channel_url))
-    rows.append(row5)
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+def main_menu_keyboard(language: str, ctx: BotContext) -> InlineKeyboardMarkup | None:
+    rows = []
+    for row in ctx.menu_rows(inline=True):
+        buttons = []
+        for button in row:
+            url = menu_url(button, ctx)
+            buttons.append(
+                InlineKeyboardButton(
+                    text=getattr(button.label, language),
+                    url=url,
+                    callback_data=None if url else menu_callback(button, ctx),
+                )
+            )
+        rows.append(buttons)
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
 def menu_page_keyboard(language: str, destination: str, ctx: BotContext) -> InlineKeyboardMarkup:

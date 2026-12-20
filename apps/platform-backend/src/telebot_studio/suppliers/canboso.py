@@ -1,6 +1,4 @@
-import math
 from typing import Any
-from urllib.parse import urlsplit
 
 import httpx
 
@@ -10,60 +8,13 @@ from telebot_studio.suppliers.base import (
     SupplierBalance,
     SupplierError,
     SupplierNetworkError,
-    SupplierRateLimitError,
+    normalize_supplier_base_url,
+    parse_supplier_number,
+    to_vnd_amount,
+    validate_supplier_json_response,
 )
 
-
-def _normalize_base_url(api_url: str) -> str:
-    cleaned = api_url.strip().rstrip("/")
-    try:
-        parts = urlsplit(cleaned)
-    except ValueError:
-        raise SupplierError("Invalid supplier API URL.", code="invalid_source_url") from None
-    if parts.scheme.lower() not in {"http", "https"} or not parts.netloc or not parts.hostname:
-        raise SupplierError("Invalid supplier API URL.", code="invalid_source_url")
-    path = parts.path.rstrip("/")
-    lowered = path.lower()
-    if lowered.endswith("/api/swagger/index.html"):
-        path = path[: -len("/api/swagger/index.html")]
-    elif lowered.endswith("/api/swagger"):
-        path = path[: -len("/api/swagger")]
-    return f"{parts.scheme.lower()}://{parts.netloc}{path}"
-
-
-def _parse_number(value: Any) -> float | None:
-    if isinstance(value, bool) or value is None:
-        return None
-    if isinstance(value, (int, float)):
-        number = float(value)
-    elif isinstance(value, str):
-        stripped = value.strip()
-        if not stripped:
-            return None
-        try:
-            number = float(stripped)
-        except ValueError:
-            return None
-    else:
-        return None
-    return number if math.isfinite(number) else None
-
-
-def _parse_retry_after(response: httpx.Response) -> int:
-    header = (response.headers.get("Retry-After") or "").strip()
-    if header.isascii() and header.isdecimal():
-        return max(1, int(header))
-    try:
-        payload = response.json()
-    except ValueError:
-        return 12
-    if isinstance(payload, dict):
-        rate_limit = payload.get("rateLimit")
-        if isinstance(rate_limit, dict):
-            retry = _parse_number(rate_limit.get("retryAfter"))
-            if retry is not None:
-                return max(1, int(retry))
-    return 12
+_CANBOSO_STRIP_SUFFIXES = ("/api/swagger/index.html", "/api/swagger")
 
 
 class CanbosoV2Adapter:
@@ -78,7 +29,9 @@ class CanbosoV2Adapter:
         transport: httpx.AsyncBaseTransport | None = None,
         timeout: float = 15.0,
     ) -> None:
-        self._base_url = _normalize_base_url(api_url)
+        self._base_url = normalize_supplier_base_url(
+            api_url, strip_suffixes=_CANBOSO_STRIP_SUFFIXES
+        )
         cleaned_key = api_key.strip()
         if not cleaned_key:
             raise SupplierAuthError("Supplier API key is missing.")
@@ -98,56 +51,22 @@ class CanbosoV2Adapter:
         except httpx.HTTPError:
             raise SupplierNetworkError("Supplier API request failed") from None
 
-        if response.status_code in (401, 403):
-            raise SupplierAuthError(
-                "Supplier API authentication failed.",
-                status_code=response.status_code,
-            )
-        if response.status_code == 429:
-            raise SupplierRateLimitError(
-                "Supplier API rate limit exceeded.",
-                status_code=429,
-                retry_after=_parse_retry_after(response),
-            )
-
-        try:
-            payload = response.json()
-        except ValueError:
-            raise SupplierError(
-                "Invalid JSON response from supplier API.",
-                status_code=response.status_code,
-            ) from None
-
-        if response.status_code >= 400:
-            raise SupplierError(
-                "Supplier API returned an error response.",
-                status_code=response.status_code,
-            )
-        if not isinstance(payload, dict):
-            raise SupplierError(
-                "Supplier API returned an unexpected payload.",
-                status_code=response.status_code,
-            )
-        if payload.get("success") is False:
-            raise SupplierError(
-                "Supplier API reported an unsuccessful response.",
-                status_code=response.status_code,
-            )
-        return payload
+        return validate_supplier_json_response(response)
 
     def _to_vnd(self, amount: float, currency: str, *, minimum: int = 0) -> int:
-        if currency == "USD":
-            converted = round(amount * self._usd_to_vnd_rate)
-        else:
-            converted = round(amount)
-        return max(minimum, converted)
+        return to_vnd_amount(
+            amount,
+            currency,
+            usd_to_vnd_rate=self._usd_to_vnd_rate,
+            minimum=minimum,
+        )
 
     async def fetch_balance(self) -> SupplierBalance:
         payload = await self._get_json("/api/v2/telegram-buyer/balance")
         data = payload
         if "balance" not in data and isinstance(payload.get("data"), dict):
             data = payload["data"]
-        raw_balance = _parse_number(data.get("balance"))
+        raw_balance = parse_supplier_number(data.get("balance"))
         if raw_balance is None:
             raise SupplierError("Supplier balance response is missing balance.")
         currency = str(data.get("currency") or "VND").strip().upper() or "VND"
@@ -183,7 +102,7 @@ class CanbosoV2Adapter:
             price_obj = item.get("price")
             if not isinstance(price_obj, dict):
                 continue
-            amount = _parse_number(price_obj.get("amount"))
+            amount = parse_supplier_number(price_obj.get("amount"))
             if amount is None or amount <= 0:
                 continue
             currency = str(price_obj.get("currency") or "VND").strip().upper() or "VND"
@@ -198,11 +117,11 @@ class CanbosoV2Adapter:
             if isinstance(avail_obj, dict):
                 raw_avail = avail_obj.get("available")
                 if raw_avail is not None:
-                    parsed_avail = _parse_number(raw_avail)
+                    parsed_avail = parse_supplier_number(raw_avail)
                     if parsed_avail is None:
                         continue
                     stock_quantity = max(0, int(parsed_avail))
-                raw_sold = _parse_number(avail_obj.get("sold"))
+                raw_sold = parse_supplier_number(avail_obj.get("sold"))
                 if raw_sold is not None:
                     sold_count = max(0, int(raw_sold))
 

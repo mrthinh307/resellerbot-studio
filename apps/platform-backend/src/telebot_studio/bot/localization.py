@@ -127,6 +127,11 @@ INVALID_MENU = {
     "en": "This option is unavailable. Send /start to reopen the menu.",
 }
 
+COMMAND_DISABLED_TEXT = {
+    "vi": "Chức năng này chưa được bật. Gửi /menu để xem các mục hiện có.",
+    "en": "This feature is not enabled. Send /menu to see available options.",
+}
+
 INVALID_LANGUAGE = {
     "vi": "Ngôn ngữ này chưa được hỗ trợ.",
     "en": "That language isn't available.",
@@ -190,6 +195,8 @@ def main_menu_text(language: str, ctx: BotContext) -> str:
 
 
 def inline_menu_text(language: str, ctx: BotContext) -> str:
+    if ctx.menu_version > 0:
+        return INLINE_MENU_PROMPT[language]
     return f"{main_menu_text(language, ctx)}\n\n{INLINE_MENU_PROMPT[language]}"
 
 

@@ -17,11 +17,25 @@ from telebot_studio.db.models import (
     SupplierSource,
 )
 from telebot_studio.security.secrets import SecretCipher
-from telebot_studio.suppliers.base import SupplierAuthError
+from telebot_studio.suppliers.base import (
+    ExternalSupplierProduct,
+    SupplierAuthError,
+    SupplierBalance,
+    SupplierError,
+)
+from telebot_studio.suppliers.grouping import (
+    CategoryGroupingConfig,
+    CategoryGroupingRule,
+    dump_grouping_config,
+    match_grouping_rule,
+    normalize_grouping_config,
+    parse_grouping_config,
+)
 from telebot_studio.suppliers.pricing import calculate_reseller_price_vnd
 from telebot_studio.suppliers.registry import (
     SupplierAdapterFactory,
     default_supplier_adapter_factory,
+    detect_supplier_provider,
 )
 
 if TYPE_CHECKING:
@@ -30,6 +44,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 _NUMERIC_CHAT_ID_RE = re.compile(r"^-?\d+$")
 _MAX_NOTIFICATION_CHARS = 3800
+_SAMPLE_PRODUCT_LIMIT = 5
 
 
 @dataclass(frozen=True)
@@ -53,6 +68,32 @@ class SupplierSyncResult:
     balance_vnd: int
     restock_events: list[RestockEvent]
     notifications_sent: int
+
+
+@dataclass(frozen=True)
+class GroupingBucketSummary:
+    category_name_vi: str
+    category_name_en: str
+    matched_count: int
+    is_fallback: bool
+    sample_products: list[str]
+
+
+@dataclass(frozen=True)
+class GroupingPreviewResult:
+    total_products: int
+    locked_count: int
+    unmatched_count: int
+    buckets: list[GroupingBucketSummary]
+
+
+@dataclass(frozen=True)
+class GroupingApplyResult:
+    source: SupplierSource
+    moved_count: int
+    locked_count: int
+    categories_created: int
+    buckets: list[GroupingBucketSummary]
 
 
 def _resolve_notification_target(
@@ -94,8 +135,116 @@ def _format_restock_message(shop_name: str, source_name: str, events: list[Resto
     return body[:_MAX_NOTIFICATION_CHARS]
 
 
+async def _get_or_create_category(
+    session: AsyncSession,
+    bot_id: int,
+    name_vi: str,
+    name_en: str,
+    cache: dict[tuple[str, str], CatalogCategory],
+) -> tuple[CatalogCategory, bool]:
+    key = (name_vi, name_en)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached, False
+
+    category = await session.scalar(
+        select(CatalogCategory)
+        .where(
+            CatalogCategory.bot_id == bot_id,
+            or_(
+                CatalogCategory.name_vi == name_vi,
+                CatalogCategory.name_en == name_en,
+            ),
+        )
+        .order_by(CatalogCategory.is_visible.desc(), CatalogCategory.id)
+    )
+    created = False
+    if category is None:
+        category = CatalogCategory(
+            bot_id=bot_id,
+            name_vi=name_vi,
+            name_en=name_en,
+            is_visible=True,
+        )
+        session.add(category)
+        await session.flush()
+        created = True
+    cache[key] = category
+    return category, created
+
+
+def _resolve_remote_category_names(
+    remote: ExternalSupplierProduct,
+    grouping_config: CategoryGroupingConfig | None,
+    default_fallback_vi: str,
+    default_fallback_en: str,
+) -> tuple[str, str]:
+    # Tier 1: native supplier category
+    if remote.category_name and remote.category_name.strip():
+        native = remote.category_name.strip()[:120]
+        return native, native
+    # Tier 2: configured grouping rules
+    if grouping_config is not None:
+        matched = match_grouping_rule(remote.name, remote.product_type, grouping_config.rules)
+        if matched is not None:
+            return matched.category_name_vi[:120], matched.category_name_en[:120]
+        return (
+            grouping_config.fallback_category_vi[:120],
+            grouping_config.fallback_category_en[:120],
+        )
+    # Tier 3: source fallback
+    return default_fallback_vi[:120], default_fallback_en[:120]
+
+
+def _match_product_rule(
+    product: CatalogProduct, rules: tuple[CategoryGroupingRule, ...]
+) -> CategoryGroupingRule | None:
+    matched = match_grouping_rule(product.name_vi, product.external_product_type, rules)
+    if matched is None and product.name_en and product.name_en != product.name_vi:
+        matched = match_grouping_rule(product.name_en, product.external_product_type, rules)
+    return matched
+
+
+def _build_ordered_buckets(
+    config: CategoryGroupingConfig,
+    bucket_names: dict[tuple[str, str, bool], list[str]],
+) -> list[GroupingBucketSummary]:
+    ordered: list[GroupingBucketSummary] = []
+    seen_keys: set[tuple[str, str, bool]] = set()
+    for rule in config.rules:
+        key = (rule.category_name_vi, rule.category_name_en, False)
+        if key in seen_keys:
+            continue
+        names = bucket_names.get(key)
+        if not names:
+            continue
+        seen_keys.add(key)
+        ordered.append(
+            GroupingBucketSummary(
+                category_name_vi=rule.category_name_vi,
+                category_name_en=rule.category_name_en,
+                matched_count=len(names),
+                is_fallback=False,
+                sample_products=names[:_SAMPLE_PRODUCT_LIMIT],
+            )
+        )
+    fb_key = (config.fallback_category_vi, config.fallback_category_en, True)
+    fb_names = bucket_names.get(fb_key)
+    if fb_names:
+        ordered.append(
+            GroupingBucketSummary(
+                category_name_vi=config.fallback_category_vi,
+                category_name_en=config.fallback_category_en,
+                matched_count=len(fb_names),
+                is_fallback=True,
+                sample_products=fb_names[:_SAMPLE_PRODUCT_LIMIT],
+            )
+        )
+    return ordered
+
+
 class SupplierSyncService:
-    """Orchestrates supplier connection tests, catalog sync, and restock notifications."""
+    """Orchestrates supplier connection tests, catalog sync, grouping, and restock alerts."""
 
     def __init__(
         self,
@@ -107,6 +256,13 @@ class SupplierSyncService:
         self._sessions = session_factory
         self._cipher = cipher
         self._adapter_factory = adapter_factory
+
+    async def detect_provider(self, api_url: str, api_key: str) -> tuple[str, SupplierBalance]:
+        return await detect_supplier_provider(
+            api_url,
+            api_key,
+            adapter_factory=self._adapter_factory,
+        )
 
     async def _get_source(self, bot_id: int, source_id: int) -> SupplierSource | None:
         async with self._sessions() as session:
@@ -155,11 +311,19 @@ class SupplierSyncService:
             await self._mark_source_error(bot_id, source_id, tenant_id=tenant_id)
             raise SupplierAuthError("Stored supplier API key could not be decrypted.") from None
 
-        adapter = self._adapter_factory(provider_type, api_url, api_key)
+        resolved_provider = provider_type
         try:
-            balance = await adapter.test_connection()
+            if provider_type == "auto":
+                resolved_provider, balance = await self.detect_provider(api_url, api_key)
+            else:
+                adapter = self._adapter_factory(provider_type, api_url, api_key)
+                balance = await adapter.test_connection()
         except SupplierAuthError:
             await self._mark_source_error(bot_id, source_id, tenant_id=tenant_id)
+            raise
+        except SupplierError as exc:
+            if exc.code == "supplier_autodetect_failed":
+                await self._mark_source_error(bot_id, source_id, tenant_id=tenant_id)
             raise
 
         async with self._sessions.begin() as session:
@@ -173,6 +337,7 @@ class SupplierSyncService:
             )
             if source is None:
                 return SupplierSourceResultStatus.SOURCE_NOT_FOUND, None
+            source.provider_type = resolved_provider
             source.balance_vnd = balance.balance_vnd
             source.status = "connected"
 
@@ -212,12 +377,21 @@ class SupplierSyncService:
             await self._mark_source_error(bot_id, source_id, tenant_id=tenant_id)
             raise SupplierAuthError("Stored supplier API key could not be decrypted.") from None
 
-        adapter = self._adapter_factory(provider_type, api_url, api_key)
+        resolved_provider = provider_type
         try:
-            balance = await adapter.fetch_balance()
+            if provider_type == "auto":
+                resolved_provider, balance = await self.detect_provider(api_url, api_key)
+                adapter = self._adapter_factory(resolved_provider, api_url, api_key)
+            else:
+                adapter = self._adapter_factory(provider_type, api_url, api_key)
+                balance = await adapter.fetch_balance()
             remote_products = await adapter.list_products()
         except SupplierAuthError:
             await self._mark_source_error(bot_id, source_id, tenant_id=tenant_id)
+            raise
+        except SupplierError as exc:
+            if exc.code == "supplier_autodetect_failed":
+                await self._mark_source_error(bot_id, source_id, tenant_id=tenant_id)
             raise
 
         created = 0
@@ -249,27 +423,9 @@ class SupplierSyncService:
             bot_token_encrypted = bot.bot_token_encrypted
             owner_telegram_id = bot.owner_telegram_id
 
-            category_name_target = source.name.strip()[:120] or "Supplier"
-            category = await session.scalar(
-                select(CatalogCategory)
-                .where(
-                    CatalogCategory.bot_id == bot_id,
-                    or_(
-                        CatalogCategory.name_vi == category_name_target,
-                        CatalogCategory.name_en == category_name_target,
-                    ),
-                )
-                .order_by(CatalogCategory.is_visible.desc(), CatalogCategory.id)
-            )
-            if category is None:
-                category = CatalogCategory(
-                    bot_id=bot_id,
-                    name_vi=category_name_target,
-                    name_en=category_name_target,
-                    is_visible=True,
-                )
-                session.add(category)
-                await session.flush()
+            grouping_config = parse_grouping_config(source.category_rules)
+            default_fallback = source.name.strip()[:120] or "Supplier"
+            category_cache: dict[tuple[str, str], CatalogCategory] = {}
 
             existing_products = list(
                 (
@@ -293,12 +449,21 @@ class SupplierSyncService:
                     continue
                 seen_external_ids.add(remote.external_id)
 
+                target_vi, target_en = _resolve_remote_category_names(
+                    remote, grouping_config, default_fallback, default_fallback
+                )
+                target_category, _ = await _get_or_create_category(
+                    session, bot_id, target_vi, target_en, category_cache
+                )
+
                 computed_price = calculate_reseller_price_vnd(
                     remote.source_price_vnd, markup_percent
                 )
                 existing = by_external_id.get(remote.external_id)
                 if existing is not None:
                     previous_stock = existing.stock_quantity
+                    if not existing.category_locked:
+                        existing.category_id = target_category.id
                     existing.external_product_type = remote.product_type[:32]
                     existing.purchase_requirements = remote.purchase_requirements
                     existing.source_price_vnd = remote.source_price_vnd
@@ -307,6 +472,8 @@ class SupplierSyncService:
                     if existing.pricing_mode == "markup":
                         existing.price_vnd = computed_price
                     updated += 1
+                    if remote.stock_quantity == 0:
+                        out_of_stock += 1
 
                     if previous_stock == 0 and (
                         remote.stock_quantity is None or remote.stock_quantity > 0
@@ -325,7 +492,7 @@ class SupplierSyncService:
                 else:
                     product = CatalogProduct(
                         bot_id=bot_id,
-                        category_id=category.id,
+                        category_id=target_category.id,
                         source_id=source_id,
                         external_product_id=remote.external_id[:120],
                         external_product_type=remote.product_type[:32],
@@ -338,12 +505,16 @@ class SupplierSyncService:
                         source_price_vnd=remote.source_price_vnd,
                         stock_quantity=remote.stock_quantity,
                         pricing_mode="markup",
+                        sort_order=max(0, int(remote.sort_order)),
                         is_visible=True,
+                        category_locked=False,
                         last_synced_at=now,
                     )
                     session.add(product)
                     await session.flush()
                     created += 1
+                    if remote.stock_quantity == 0:
+                        out_of_stock += 1
 
                     if remote.stock_quantity is None or remote.stock_quantity > 0:
                         restock_events.append(
@@ -364,6 +535,7 @@ class SupplierSyncService:
                     existing.last_synced_at = now
                     out_of_stock += 1
 
+            source.provider_type = resolved_provider
             source.balance_vnd = balance.balance_vnd
             source.catalog_count = len(seen_external_ids)
             source.last_synced_at = now
@@ -423,14 +595,164 @@ class SupplierSyncService:
             notifications_sent=notifications_sent,
         )
 
+    async def preview_grouping(
+        self,
+        bot_id: int,
+        source_id: int,
+        config: CategoryGroupingConfig,
+        *,
+        tenant_id: int | None = None,
+    ) -> tuple[SupplierSourceResultStatus, GroupingPreviewResult | None]:
+        normalized = normalize_grouping_config(config)
+        async with self._sessions() as session:
+            bot = await session.scalar(select(BotInstance).where(*_bot_filters(bot_id, tenant_id)))
+            if bot is None:
+                return SupplierSourceResultStatus.BOT_NOT_FOUND, None
+            source = await session.scalar(
+                select(SupplierSource).where(
+                    SupplierSource.id == source_id, SupplierSource.bot_id == bot_id
+                )
+            )
+            if source is None:
+                return SupplierSourceResultStatus.SOURCE_NOT_FOUND, None
+            products = list(
+                (
+                    await session.scalars(
+                        select(CatalogProduct)
+                        .where(
+                            CatalogProduct.bot_id == bot_id,
+                            CatalogProduct.source_id == source_id,
+                        )
+                        .order_by(CatalogProduct.sort_order, CatalogProduct.id)
+                    )
+                ).all()
+            )
+
+        locked_count = 0
+        unmatched_count = 0
+        bucket_names: dict[tuple[str, str, bool], list[str]] = {}
+        for product in products:
+            if product.category_locked:
+                locked_count += 1
+                continue
+            rule = _match_product_rule(product, normalized.rules)
+            if rule is not None:
+                key = (rule.category_name_vi, rule.category_name_en, False)
+            else:
+                key = (normalized.fallback_category_vi, normalized.fallback_category_en, True)
+                unmatched_count += 1
+            bucket_names.setdefault(key, []).append(product.name_vi or product.name_en)
+
+        return SupplierSourceResultStatus.OK, GroupingPreviewResult(
+            total_products=len(products),
+            locked_count=locked_count,
+            unmatched_count=unmatched_count,
+            buckets=_build_ordered_buckets(normalized, bucket_names),
+        )
+
+    async def apply_grouping(
+        self,
+        bot_id: int,
+        source_id: int,
+        config: CategoryGroupingConfig,
+        *,
+        tenant_id: int | None = None,
+        actor_user_id: int | None = None,
+    ) -> tuple[SupplierSourceResultStatus, GroupingApplyResult | None]:
+        normalized = normalize_grouping_config(config)
+        moved_count = 0
+        locked_count = 0
+        categories_created = 0
+        bucket_names: dict[tuple[str, str, bool], list[str]] = {}
+
+        async with self._sessions.begin() as session:
+            bot = await _lock_bot(session, bot_id, tenant_id=tenant_id)
+            if bot is None:
+                return SupplierSourceResultStatus.BOT_NOT_FOUND, None
+            source = await session.scalar(
+                select(SupplierSource).where(
+                    SupplierSource.id == source_id, SupplierSource.bot_id == bot_id
+                )
+            )
+            if source is None:
+                return SupplierSourceResultStatus.SOURCE_NOT_FOUND, None
+
+            source.category_rules = dump_grouping_config(normalized)
+
+            products = list(
+                (
+                    await session.scalars(
+                        select(CatalogProduct)
+                        .where(
+                            CatalogProduct.bot_id == bot_id,
+                            CatalogProduct.source_id == source_id,
+                        )
+                        .order_by(CatalogProduct.sort_order, CatalogProduct.id)
+                    )
+                ).all()
+            )
+
+            category_cache: dict[tuple[str, str], CatalogCategory] = {}
+            for product in products:
+                if product.category_locked:
+                    locked_count += 1
+                    continue
+                rule = _match_product_rule(product, normalized.rules)
+                if rule is not None:
+                    target_vi = rule.category_name_vi
+                    target_en = rule.category_name_en
+                    is_fallback = False
+                else:
+                    target_vi = normalized.fallback_category_vi
+                    target_en = normalized.fallback_category_en
+                    is_fallback = True
+
+                target_category, created_cat = await _get_or_create_category(
+                    session, bot_id, target_vi, target_en, category_cache
+                )
+                if created_cat:
+                    categories_created += 1
+
+                if product.category_id != target_category.id:
+                    product.category_id = target_category.id
+                    moved_count += 1
+
+                bucket_names.setdefault((target_vi, target_en, is_fallback), []).append(
+                    product.name_vi or product.name_en
+                )
+
+            session.add(
+                CatalogAdminAudit(
+                    bot_id=bot_id,
+                    actor_user_id=actor_user_id,
+                    action="group",
+                    entity_type="supplier_source",
+                    entity_id=source.id,
+                )
+            )
+
+        refreshed_source = await self._get_source(bot_id, source_id)
+        if refreshed_source is None:
+            return SupplierSourceResultStatus.SOURCE_NOT_FOUND, None
+
+        return SupplierSourceResultStatus.OK, GroupingApplyResult(
+            source=refreshed_source,
+            moved_count=moved_count,
+            locked_count=locked_count,
+            categories_created=categories_created,
+            buckets=_build_ordered_buckets(normalized, bucket_names),
+        )
+
     async def list_auto_sync_targets(self, *, bot_id: int | None = None) -> list[tuple[int, int]]:
         stmt = (
             select(SupplierSource.bot_id, SupplierSource.id)
             .join(BotInstance, BotInstance.id == SupplierSource.bot_id)
+            .outerjoin(BotSetting, BotSetting.bot_id == BotInstance.id)
             .where(
                 BotInstance.status == "active",
                 SupplierSource.status == "connected",
-                SupplierSource.provider_type == "canboso_v2",
+                SupplierSource.provider_type.in_(("canboso_v2", "internal_source_v1")),
+                or_(BotSetting.bot_id.is_(None), BotSetting.auto_sync_catalog.is_(True)),
             )
             .order_by(SupplierSource.bot_id, SupplierSource.id)
         )

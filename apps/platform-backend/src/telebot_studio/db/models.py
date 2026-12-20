@@ -115,6 +115,11 @@ class BotSetting(Base):
     sync_source_notifications: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=true()
     )
+    auto_sync_catalog: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=true())
+    catalog_category_rows: Mapped[int] = mapped_column(Integer, nullable=False, server_default="4")
+    catalog_category_columns: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="2"
+    )
     require_channel_join: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=false()
     )
@@ -137,12 +142,31 @@ class BotSetting(Base):
     )
 
 
+class BotMenu(Base):
+    __tablename__ = "bot_menus"
+
+    bot_id: Mapped[int] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), primary_key=True)
+    draft_config: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    published_config: Mapped[dict] = mapped_column(JSON, nullable=False)
+    previous_config: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    revision: Mapped[int] = mapped_column(server_default="0")
+    published_version: Mapped[int] = mapped_column(server_default="1")
+    commands_synced_version: Mapped[int | None]
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.current_timestamp(),
+        onupdate=func.current_timestamp(),
+    )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class UserPreference(Base):
     __tablename__ = "user_preferences"
 
     bot_id: Mapped[int] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), primary_key=True)
     telegram_user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     language: Mapped[str] = mapped_column(String(2), nullable=False)
+    last_menu_version: Mapped[int | None]
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.current_timestamp()
     )
@@ -158,6 +182,7 @@ class CatalogCategory(Base):
     __tablename__ = "catalog_categories"
     __table_args__ = (
         Index("ix_catalog_categories_listing", "bot_id", "is_visible", "sort_order", "id"),
+        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -222,6 +247,9 @@ class CatalogProduct(Base):
     )
     sort_order: Mapped[int] = mapped_column(server_default="0")
     is_visible: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    category_locked: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
@@ -273,6 +301,7 @@ class SupplierSource(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="connected")
     balance_vnd: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
     catalog_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    category_rules: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.current_timestamp()

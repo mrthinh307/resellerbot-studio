@@ -581,6 +581,11 @@ class CatalogRepository:
                 if product is None:
                     return ProductSaveStatus.NOT_FOUND, None
                 if change.operation == ProductOperation.EDIT:
+                    if (
+                        product.source_id is not None
+                        and values["category_id"] != product.category_id
+                    ):
+                        values["category_locked"] = True
                     target_pricing_mode = values.get("pricing_mode", product.pricing_mode)
                     if target_pricing_mode == "markup" and product.source_price_vnd is not None:
                         setting = await session.get(BotSetting, self._bot_id)

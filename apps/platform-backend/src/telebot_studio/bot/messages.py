@@ -7,6 +7,7 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     Message,
     ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
 )
 
 from telebot_studio.bot.context import BannerFileIdCache, BotContext, decode_banner_data_url
@@ -32,17 +33,19 @@ async def edit_screen(callback: CallbackQuery, text: str, keyboard: InlineKeyboa
 async def send_welcome_with_banner(
     message: Message,
     text: str,
-    reply_markup: InlineKeyboardMarkup | ReplyKeyboardMarkup,
+    reply_markup: InlineKeyboardMarkup | ReplyKeyboardMarkup | ReplyKeyboardRemove,
     ctx: BotContext,
     banner_cache: BannerFileIdCache | None = None,
 ) -> None:
     if not ctx.banner_data_url:
-        await message.answer(text, reply_markup=reply_markup)
+        await message.answer(text, reply_markup=reply_markup, parse_mode=None)
         return
 
     banner_hash = ctx.banner_hash
     use_caption = len(text) <= _CAPTION_LIMIT
-    photo_kwargs = {"caption": text, "reply_markup": reply_markup} if use_caption else {}
+    photo_kwargs = (
+        {"caption": text, "reply_markup": reply_markup, "parse_mode": None} if use_caption else {}
+    )
 
     if banner_cache is not None and banner_hash is not None:
         cached_file_id = banner_cache.get(ctx.bot_id, banner_hash)
@@ -50,7 +53,7 @@ async def send_welcome_with_banner(
             try:
                 await message.answer_photo(photo=cached_file_id, **photo_kwargs)
                 if not use_caption:
-                    await message.answer(text, reply_markup=reply_markup)
+                    await message.answer(text, reply_markup=reply_markup, parse_mode=None)
                 return
             except TelegramBadRequest as error:
                 logger.warning(
@@ -62,7 +65,7 @@ async def send_welcome_with_banner(
 
     decoded = decode_banner_data_url(ctx.banner_data_url, ctx.banner_file_name)
     if decoded is None:
-        await message.answer(text, reply_markup=reply_markup)
+        await message.answer(text, reply_markup=reply_markup, parse_mode=None)
         return
 
     raw, filename = decoded
@@ -72,7 +75,7 @@ async def send_welcome_with_banner(
         )
     except TelegramBadRequest as error:
         logger.warning("Banner upload failed for bot %s (%s)", ctx.bot_id, type(error).__name__)
-        await message.answer(text, reply_markup=reply_markup)
+        await message.answer(text, reply_markup=reply_markup, parse_mode=None)
         return
 
     photos = getattr(sent, "photo", None)
@@ -82,4 +85,4 @@ async def send_welcome_with_banner(
             banner_cache.set(ctx.bot_id, banner_hash, file_id)
 
     if not use_caption:
-        await message.answer(text, reply_markup=reply_markup)
+        await message.answer(text, reply_markup=reply_markup, parse_mode=None)

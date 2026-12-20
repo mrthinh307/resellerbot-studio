@@ -3,18 +3,19 @@ from aiogram.enums import ChatType
 from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, User
 
-from telebot_studio.bot.commands import SHORTCUT_COMMANDS
-from telebot_studio.bot.context import BotContext
+from telebot_studio.bot.context import BannerFileIdCache, BotContext
 from telebot_studio.bot.keyboards import (
-    PRODUCT_SHORTCUT_LABELS,
-    QUICK_MENU_DESTINATIONS,
     language_keyboard,
+    link_keyboard,
     main_menu_keyboard,
+    menu_callback,
     menu_page_keyboard,
+    menu_url,
 )
 from telebot_studio.bot.localization import (
     API_DISABLED_TEXT,
     CHANGE_LANGUAGE_TEXT,
+    COMMAND_DISABLED_TEXT,
     INVALID_MENU,
     MENU_LABELS,
     MENU_PAGES,
@@ -25,83 +26,164 @@ from telebot_studio.bot.localization import (
     support_page_text,
 )
 from telebot_studio.bot.messages import edit_screen
+from telebot_studio.bot.routers.catalog import catalog_entry
+from telebot_studio.bot.routers.onboarding import send_welcome
+from telebot_studio.db.catalog import CatalogRepository
+from telebot_studio.menu.actions import COMMAND_ACTIONS
+from telebot_studio.menu.schemas import MenuAction
 from telebot_studio.user_language import SUPPORTED_LANGUAGES, LanguagePreferences
 
 
-def _disabled_destination_message(
-    destination: str, language: str, bot_context: BotContext
-) -> str | None:
-    if destination == "api" and not bot_context.show_api_key_button:
+def _disabled_action(action: str, language: str, ctx: BotContext) -> str | None:
+    if ctx.allows_action(action):
+        return None
+    if action == "store.api" and not ctx.show_api_key_button:
         return API_DISABLED_TEXT[language]
-    if destination in {"wallet", "orders"} and not bot_context.has_module("store"):
+    if action.startswith("store."):
         return STORE_DISABLED_TEXT[language]
-    return None
+    return INVALID_MENU[language]
 
 
 async def handle_menu_selection(
-    callback: CallbackQuery, users: LanguagePreferences, bot_context: BotContext
+    callback: CallbackQuery,
+    users: LanguagePreferences,
+    bot_context: BotContext,
+    catalog: CatalogRepository,
+    banner_cache: BannerFileIdCache | None = None,
 ) -> None:
-    destination = (callback.data or "").removeprefix("menu:")
-    language = await users.get_language(callback.from_user.id)
-
-    if language is None or language not in SUPPORTED_LANGUAGES:
+    user = callback.from_user
+    language = await users.get_language(user.id)
+    if language not in SUPPORTED_LANGUAGES:
         await callback.answer()
         await edit_screen(callback, language_prompt(bot_context), language_keyboard())
         return
 
-    disabled = _disabled_destination_message(destination, language, bot_context)
-    if disabled is not None:
-        await callback.answer(disabled, show_alert=True)
+    if callback.data == "menu:home":
+        await callback.answer()
+        inline = main_menu_keyboard(language, bot_context)
+        if inline:
+            await edit_screen(callback, inline_menu_text(language, bot_context), inline)
+        elif isinstance(callback.message, Message):
+            await send_welcome(callback.message, user, users, language, bot_context, banner_cache)
         return
 
-    screen = menu_screen(destination, language, callback.from_user, bot_context)
-    if screen is None:
-        await callback.answer(INVALID_MENU[language], show_alert=True)
-        return
+    if bot_context.menu_version == 0:
+        # Preserve the original disabled-feature alerts on pre-builder messages.
+        legacy = {
+            "menu:shop": "store.catalog",
+            "menu:wallet": "store.wallet",
+            "menu:orders": "store.orders",
+            "menu:api": "store.api",
+        }
+        action_type = legacy.get(callback.data)
+        if action_type and (disabled := _disabled_action(action_type, language, bot_context)):
+            await callback.answer(disabled, show_alert=True)
+            return
 
-    await callback.answer()
-    await edit_screen(callback, *screen)
+    for row in bot_context.menu_rows(inline=True):
+        for button in row:
+            if menu_callback(button, bot_context) != callback.data or menu_url(button, bot_context):
+                continue
+            await _open_action(callback, button.action, language, bot_context, catalog)
+            return
+    await callback.answer(INVALID_MENU[language], show_alert=True)
 
 
 async def handle_menu_shortcut(
     message: Message,
     users: LanguagePreferences,
     bot_context: BotContext,
+    catalog: CatalogRepository,
     command: CommandObject | None = None,
+    banner_cache: BannerFileIdCache | None = None,
 ) -> None:
-    if message.from_user is None:
+    user = message.from_user
+    if user is None:
         return
 
-    language = await users.get_language(message.from_user.id)
-    if language is None or language not in SUPPORTED_LANGUAGES:
-        await message.answer(language_prompt(bot_context), reply_markup=language_keyboard())
+    language = await users.get_language(user.id)
+    if command and not bot_context.command_enabled(command.command):
+        resolved = language if language in SUPPORTED_LANGUAGES else "en"
+        await message.answer(COMMAND_DISABLED_TEXT[resolved])
+        return
+    if language not in SUPPORTED_LANGUAGES:
+        if command or any(
+            message.text in (button.label.en, button.label.vi)
+            for row in bot_context.menu_rows(inline=False)
+            for button in row
+        ):
+            await message.answer(language_prompt(bot_context), reply_markup=language_keyboard())
         return
 
-    if command is not None:
-        destination = SHORTCUT_COMMANDS[command.command]
-    else:
-        destination = QUICK_MENU_DESTINATIONS[message.text or ""]
-
-    disabled = _disabled_destination_message(destination, language, bot_context)
-    if disabled is not None:
-        await message.answer(disabled)
+    if command:
+        action_type = COMMAND_ACTIONS[command.command]
+        if disabled := _disabled_action(action_type, language, bot_context):
+            await message.answer(disabled)
+            return
+        await _open_action(message, MenuAction(type=action_type), language, bot_context, catalog)
         return
 
-    screen = menu_screen(destination, language, message.from_user, bot_context)
-    if screen is not None:
-        text, keyboard = screen
-        await message.answer(text, reply_markup=keyboard)
+    # Telegram reply buttons carry only text. An old label may now mean a different action.
+    if (
+        bot_context.menu_version
+        and await users.get_menu_version(user.id) != bot_context.menu_version
+    ):
+        await send_welcome(message, user, users, language, bot_context, banner_cache)
+        return
+
+    for row in bot_context.menu_rows(inline=False):
+        for button in row:
+            if getattr(button.label, language) != message.text:
+                continue
+            if url := menu_url(button, bot_context):
+                await message.answer(
+                    message.text, reply_markup=link_keyboard(message.text, url), parse_mode=None
+                )
+            else:
+                await _open_action(message, button.action, language, bot_context, catalog)
+            return
+
+
+async def _open_action(
+    event: Message | CallbackQuery,
+    action: MenuAction,
+    language: str,
+    ctx: BotContext,
+    catalog: CatalogRepository,
+) -> None:
+    callback = event if isinstance(event, CallbackQuery) else None
+    message = callback.message if callback else event
+    if callback:
+        await callback.answer()
+    if not isinstance(message, Message):
+        return
+
+    if action.type in {"store.catalog", "store.category"}:
+        screen = await catalog_entry(catalog, language, action.category_id, ctx)
+        if screen:
+            await message.answer(screen[0], reply_markup=screen[1])
+        else:
+            await message.answer(INVALID_MENU[language])
+        return
+
+    if action.type == "core.message" and action.content:
+        await message.answer(getattr(action.content, language), parse_mode=None)
+        return
+
+    destination = action.type.split(".")[1]
+    screen = menu_screen(destination, language, event.from_user, ctx)
+    if screen:
+        if callback:
+            await edit_screen(callback, *screen)
+        else:
+            await message.answer(screen[0], reply_markup=screen[1])
 
 
 def menu_screen(
     destination: str, language: str, user: User, bot_context: BotContext
 ) -> tuple[str, InlineKeyboardMarkup] | None:
-    if destination == "home":
-        return inline_menu_text(language, bot_context), main_menu_keyboard(language, bot_context)
     if destination == "language":
         return CHANGE_LANGUAGE_TEXT[language], language_keyboard(back_language=language)
-    if _disabled_destination_message(destination, language, bot_context) is not None:
-        return None
     if destination == "profile":
         body = profile_text(language, user.full_name, user.username)
     elif destination in {"support", "warranty"}:
@@ -117,18 +199,12 @@ def menu_screen(
 
 def create_menu_router() -> Router:
     router = Router(name="menu")
-    router.message.register(
-        handle_menu_shortcut, Command(*SHORTCUT_COMMANDS), F.chat.type == ChatType.PRIVATE
-    )
-    router.message.register(
-        handle_menu_shortcut,
-        F.text.in_(QUICK_MENU_DESTINATIONS.keys() - PRODUCT_SHORTCUT_LABELS),
-        F.chat.type == ChatType.PRIVATE,
-    )
+    private = F.chat.type == ChatType.PRIVATE
+    router.message.register(handle_menu_shortcut, Command(*COMMAND_ACTIONS), private)
+    router.message.register(handle_menu_shortcut, F.text, ~F.text.startswith("/"), private)
     router.callback_query.register(
         handle_menu_selection,
-        F.data.startswith("menu:"),
-        F.data != "menu:shop",
+        F.data.startswith("menu:") | F.data.startswith("mb:"),
         F.message.chat.type == ChatType.PRIVATE,
     )
     return router

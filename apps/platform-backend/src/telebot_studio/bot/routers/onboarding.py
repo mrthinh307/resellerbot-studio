@@ -2,20 +2,71 @@ from aiogram import F, Router
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, Message, User
 
 from telebot_studio.bot.context import BannerFileIdCache, BotContext
 from telebot_studio.bot.keyboards import language_keyboard, main_menu_keyboard, quick_menu_keyboard
 from telebot_studio.bot.localization import (
     CHANNEL_GATE_TEXT,
+    INLINE_MENU_PROMPT,
     inline_menu_text,
     invalid_language_text,
     language_prompt,
-    main_menu_text,
 )
 from telebot_studio.bot.messages import send_welcome_with_banner
 from telebot_studio.bot.middlewares import is_channel_member
+from telebot_studio.menu.service import render_welcome
 from telebot_studio.user_language import SUPPORTED_LANGUAGES, LanguagePreferences
+
+
+async def send_welcome(
+    message: Message,
+    user: User,
+    users: LanguagePreferences,
+    language: str,
+    ctx: BotContext,
+    banner_cache: BannerFileIdCache | None,
+    *,
+    from_picker: bool = False,
+) -> None:
+    menu = ctx.effective_menu
+    text = render_welcome(
+        menu,
+        language,
+        shop_name=ctx.display_name,
+        tagline=ctx.tagline,
+        first_name=user.first_name,
+        username=user.username,
+    )
+    keyboard = quick_menu_keyboard(language, ctx)
+    if from_picker and ctx.menu_version == 0:
+        # Legacy pickers already carried the banner.
+        await message.answer(text, reply_markup=keyboard, parse_mode=None)
+    else:
+        await send_welcome_with_banner(message, text, keyboard, ctx, banner_cache)
+    if ctx.menu is not None:
+        await users.set_menu_version(user.id, ctx.menu_version)
+    if menu.inline_menu.show_after_welcome:
+        inline = main_menu_keyboard(language, ctx)
+        if inline:
+            await message.answer(INLINE_MENU_PROMPT[language], reply_markup=inline)
+
+
+async def _prompt_language(
+    message: Message,
+    ctx: BotContext,
+    banner_cache: BannerFileIdCache | None,
+) -> None:
+    if ctx.menu_version == 0:
+        await send_welcome_with_banner(
+            message,
+            language_prompt(ctx),
+            language_keyboard(),
+            ctx,
+            banner_cache,
+        )
+    else:
+        await message.answer(language_prompt(ctx), reply_markup=language_keyboard())
 
 
 async def handle_start(
@@ -28,33 +79,15 @@ async def handle_start(
     if message.from_user is None:
         return
     language = await users.get_language(message.from_user.id)
-    if language is not None and language in SUPPORTED_LANGUAGES:
-        if command.command == "menu":
-            await message.answer(
-                inline_menu_text(language, bot_context),
-                reply_markup=main_menu_keyboard(language, bot_context),
-            )
-        else:
-            await send_welcome_with_banner(
-                message,
-                main_menu_text(language, bot_context),
-                quick_menu_keyboard(
-                    language,
-                    show_api_key_button=bot_context.show_api_key_button,
-                    store_enabled=bot_context.has_module("store"),
-                ),
-                bot_context,
-                banner_cache,
-            )
+    if language not in SUPPORTED_LANGUAGES:
+        await _prompt_language(message, bot_context, banner_cache)
         return
-
-    await send_welcome_with_banner(
-        message,
-        language_prompt(bot_context),
-        language_keyboard(),
-        bot_context,
-        banner_cache,
-    )
+    if command.command == "menu":
+        inline = main_menu_keyboard(language, bot_context)
+        if inline:
+            await message.answer(inline_menu_text(language, bot_context), reply_markup=inline)
+            return
+    await send_welcome(message, message.from_user, users, language, bot_context, banner_cache)
 
 
 async def handle_language(message: Message, bot_context: BotContext) -> None:
@@ -62,7 +95,10 @@ async def handle_language(message: Message, bot_context: BotContext) -> None:
 
 
 async def handle_language_selection(
-    callback: CallbackQuery, users: LanguagePreferences, bot_context: BotContext
+    callback: CallbackQuery,
+    users: LanguagePreferences,
+    bot_context: BotContext,
+    banner_cache: BannerFileIdCache | None = None,
 ) -> None:
     language = (callback.data or "").removeprefix("language:")
     if language not in SUPPORTED_LANGUAGES:
@@ -83,13 +119,14 @@ async def handle_language_selection(
 
     await users.set_language(callback.from_user.id, language)
     if isinstance(message, Message):
-        await message.answer(
-            main_menu_text(language, bot_context),
-            reply_markup=quick_menu_keyboard(
-                language,
-                show_api_key_button=bot_context.show_api_key_button,
-                store_enabled=bot_context.has_module("store"),
-            ),
+        await send_welcome(
+            message,
+            callback.from_user,
+            users,
+            language,
+            bot_context,
+            banner_cache,
+            from_picker=True,
         )
 
 
@@ -121,25 +158,11 @@ async def handle_gate_check(
             raise
 
     if saved_language is not None:
-        await send_welcome_with_banner(
-            message,
-            main_menu_text(saved_language, bot_context),
-            quick_menu_keyboard(
-                saved_language,
-                show_api_key_button=bot_context.show_api_key_button,
-                store_enabled=bot_context.has_module("store"),
-            ),
-            bot_context,
-            banner_cache,
+        await send_welcome(
+            message, callback.from_user, users, saved_language, bot_context, banner_cache
         )
     else:
-        await send_welcome_with_banner(
-            message,
-            language_prompt(bot_context),
-            language_keyboard(),
-            bot_context,
-            banner_cache,
-        )
+        await _prompt_language(message, bot_context, banner_cache)
 
 
 def create_onboarding_router() -> Router:

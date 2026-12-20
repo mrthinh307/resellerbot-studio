@@ -3,6 +3,7 @@ import asyncio
 import logging
 import math
 from collections.abc import Sequence
+from contextlib import suppress
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramNetworkError, TelegramUnauthorizedError
@@ -12,7 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from telebot_studio.bot.commands import register_chat_menu
 from telebot_studio.bot.context import DatabaseBotContextLoader
 from telebot_studio.bot.dispatcher import create_dispatcher
-from telebot_studio.bot.runtime import MultiPollingRunner
+from telebot_studio.bot.runtime import MultiPollingRunner, sync_published_commands
 from telebot_studio.config import (
     load_bot_token,
     load_database_url,
@@ -21,6 +22,7 @@ from telebot_studio.config import (
     load_polling_reconcile_interval,
     load_supplier_sync_interval,
 )
+from telebot_studio.db.bot_config import BotConfigRepository
 from telebot_studio.db.catalog import CatalogRepository
 from telebot_studio.db.engine import database_engine
 from telebot_studio.db.migrations import upgrade_database
@@ -70,7 +72,39 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return args
 
 
-async def _run_legacy_env() -> None:
+type _LegacyMenuState = tuple[int | None, bool, bool]
+
+
+async def _refresh_legacy_menu(
+    bot: Bot, repo: BotConfigRepository, previous: _LegacyMenuState | None = None
+) -> _LegacyMenuState | None:
+    target = await repo.get_runtime_bot(1, for_sync=True)
+    if target is None:
+        if previous is None and await register_chat_menu(bot):
+            return (None, True, True)
+        return previous
+    # The environment token may point to a different Telegram bot than the managed token.
+    if target.telegram_bot_id is not None and target.telegram_bot_id != bot.id:
+        return None
+    state = (target.menu_version, target.show_api_key_button, "store" in target.enabled_modules)
+    managed = target.status == "active" and target.telegram_bot_id == bot.id
+    if state != previous or (managed and target.commands_pending):
+        if not await sync_published_commands(bot, target, repo if managed else None):
+            return None
+    return state
+
+
+async def _legacy_menu_loop(bot: Bot, repo: BotConfigRepository, interval: float) -> None:
+    previous = None
+    while True:
+        try:
+            previous = await _refresh_legacy_menu(bot, repo, previous)
+        except Exception as error:
+            logger.warning("Could not refresh legacy menu (%s).", type(error).__name__)
+        await asyncio.sleep(interval)
+
+
+async def _run_legacy_env(reconcile_interval: float) -> None:
     token = load_bot_token()
     owner_telegram_id = load_owner_telegram_id()
     try:
@@ -88,15 +122,17 @@ async def _run_legacy_env() -> None:
                 session_factory=sessions,
             )
             profile = await bot.me()
-            store_enabled = bot_context is None or "store" in bot_context.enabled_modules
-            show_api_key_button = True if bot_context is None else bot_context.show_api_key_button
-            await register_chat_menu(
-                bot,
-                show_api_key_button=show_api_key_button,
-                store_enabled=store_enabled,
+            menu_task = asyncio.create_task(
+                _legacy_menu_loop(bot, BotConfigRepository(sessions), reconcile_interval),
+                name="telebot-legacy-menu",
             )
             logger.info("Connected to @%s (legacy bot_id=1). Starting polling.", profile.username)
-            await dispatcher.start_polling(bot, close_bot_session=False)
+            try:
+                await dispatcher.start_polling(bot, close_bot_session=False)
+            finally:
+                menu_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await menu_task
     except (TokenValidationError, TelegramUnauthorizedError):
         raise SystemExit("BOT_TOKEN is invalid. Check the token in BotFather.") from None
     except TelegramNetworkError:
@@ -128,15 +164,14 @@ async def _run_multi_polling(
 
 async def main(argv: Sequence[str] | None = None) -> None:
     args = _parse_args(argv)
-    if args.legacy_env:
-        await _run_legacy_env()
-        return
-
     reconcile_interval = (
         args.reconcile_interval
         if args.reconcile_interval is not None
         else load_polling_reconcile_interval()
     )
+    if args.legacy_env:
+        await _run_legacy_env(reconcile_interval)
+        return
     supplier_sync_interval = (
         args.supplier_sync_interval
         if args.supplier_sync_interval is not None

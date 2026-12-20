@@ -1,11 +1,9 @@
 from aiogram import F, Router
 from aiogram.enums import ChatType
-from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from telebot_studio.bot.context import BotContext
 from telebot_studio.bot.keyboards import (
-    PRODUCT_SHORTCUT_LABELS,
     CatalogAction,
     CatalogButton,
     catalog_categories_keyboard,
@@ -14,6 +12,7 @@ from telebot_studio.bot.keyboards import (
 )
 from telebot_studio.bot.localization import (
     CATALOG_TEXT,
+    INVALID_MENU,
     STORE_DISABLED_TEXT,
     catalog_price,
     language_prompt,
@@ -22,53 +21,20 @@ from telebot_studio.bot.messages import edit_screen
 from telebot_studio.db.catalog import CatalogRepository
 from telebot_studio.user_language import SUPPORTED_LANGUAGES, LanguagePreferences
 
-PAGE_SIZE = 8
+PRODUCT_PAGE_SIZE = 8
 
 
-async def open_catalog(
-    message: Message,
-    users: LanguagePreferences,
+async def catalog_entry(
     catalog: CatalogRepository,
+    language: str,
+    category_id: int | None,
     bot_context: BotContext,
-) -> None:
-    if message.from_user is None:
-        return
-    language = await users.get_language(message.from_user.id)
-    if not bot_context.has_module("store"):
-        resolved = language if language in SUPPORTED_LANGUAGES else "en"
-        await message.answer(STORE_DISABLED_TEXT[resolved])
-        return
-    await _send_catalog_entry(message, catalog, language, bot_context)
-
-
-async def open_catalog_from_menu(
-    callback: CallbackQuery,
-    users: LanguagePreferences,
-    catalog: CatalogRepository,
-    bot_context: BotContext,
-) -> None:
-    language = await users.get_language(callback.from_user.id)
-    if not bot_context.has_module("store"):
-        resolved = language if language in SUPPORTED_LANGUAGES else "en"
-        await callback.answer(STORE_DISABLED_TEXT[resolved], show_alert=True)
-        return
-    await callback.answer()
-    if isinstance(callback.message, Message):
-        await _send_catalog_entry(callback.message, catalog, language, bot_context)
-
-
-async def _send_catalog_entry(
-    message: Message,
-    catalog: CatalogRepository,
-    language: str | None,
-    bot_context: BotContext,
-) -> None:
-    if language is None or language not in SUPPORTED_LANGUAGES:
-        await message.answer(language_prompt(bot_context), reply_markup=language_keyboard())
-        return
-
-    text, keyboard = await _categories_screen(catalog, language, page=0)
-    await message.answer(text, reply_markup=keyboard)
+) -> tuple[str, InlineKeyboardMarkup] | None:
+    if category_id is None:
+        return await _categories_screen(catalog, language, page=0, bot_context=bot_context)
+    return await _products_screen(
+        catalog, language, CatalogButton(action=CatalogAction.PRODUCTS, item_id=category_id)
+    )
 
 
 async def handle_catalog_button(
@@ -83,6 +49,15 @@ async def handle_catalog_button(
         resolved = language if language in SUPPORTED_LANGUAGES else "en"
         await callback.answer(STORE_DISABLED_TEXT[resolved], show_alert=True)
         return
+    if not bot_context.command_enabled("products") and not any(
+        button.action.type in {"store.catalog", "store.category"}
+        for inline in (False, True)
+        for row in bot_context.menu_rows(inline=inline)
+        for button in row
+    ):
+        resolved = language if language in SUPPORTED_LANGUAGES else "en"
+        await callback.answer(INVALID_MENU[resolved], show_alert=True)
+        return
     if language is None or language not in SUPPORTED_LANGUAGES:
         await callback.answer()
         await edit_screen(callback, language_prompt(bot_context), language_keyboard())
@@ -93,7 +68,7 @@ async def handle_catalog_button(
         return
 
     if callback_data.action == CatalogAction.CATEGORIES:
-        screen = await _categories_screen(catalog, language, callback_data.page)
+        screen = await _categories_screen(catalog, language, callback_data.page, bot_context)
     else:
         screen = await _products_screen(catalog, language, callback_data)
 
@@ -117,11 +92,12 @@ async def handle_invalid_catalog_button(
 
 
 async def _categories_screen(
-    catalog: CatalogRepository, language: str, page: int
+    catalog: CatalogRepository, language: str, page: int, bot_context: BotContext
 ) -> tuple[str, InlineKeyboardMarkup]:
-    categories = await catalog.list_categories(offset=page * PAGE_SIZE, limit=PAGE_SIZE + 1)
+    page_size = bot_context.catalog_category_rows * bot_context.catalog_category_columns
+    categories = await catalog.list_categories(offset=page * page_size, limit=page_size + 1)
     if not categories and page:
-        return await _categories_screen(catalog, language, page=0)
+        return await _categories_screen(catalog, language, page=0, bot_context=bot_context)
 
     labels = CATALOG_TEXT[language]
     text = labels["categories"]
@@ -129,9 +105,15 @@ async def _categories_screen(
         text = f"{text}\n\n{labels['empty_categories']}"
     entries = [
         (category.id, category.name_vi if language == "vi" else category.name_en)
-        for category in categories[:PAGE_SIZE]
+        for category in categories[:page_size]
     ]
-    keyboard = catalog_categories_keyboard(language, entries, page, len(categories) > PAGE_SIZE)
+    keyboard = catalog_categories_keyboard(
+        language,
+        entries,
+        page,
+        len(categories) > page_size,
+        columns=bot_context.catalog_category_columns,
+    )
     return text, keyboard
 
 
@@ -143,7 +125,7 @@ async def _products_screen(
         return None
 
     products = await catalog.list_products(
-        category.id, offset=navigation.page * PAGE_SIZE, limit=PAGE_SIZE + 1
+        category.id, offset=navigation.page * PRODUCT_PAGE_SIZE, limit=PRODUCT_PAGE_SIZE + 1
     )
     if not products and navigation.page:
         return await _products_screen(catalog, language, navigation.model_copy(update={"page": 0}))
@@ -159,9 +141,11 @@ async def _products_screen(
             product.price_vnd,
             product.stock_quantity,
         )
-        for product in products[:PAGE_SIZE]
+        for product in products[:PRODUCT_PAGE_SIZE]
     ]
-    keyboard = catalog_products_keyboard(language, entries, navigation, len(products) > PAGE_SIZE)
+    keyboard = catalog_products_keyboard(
+        language, entries, navigation, len(products) > PRODUCT_PAGE_SIZE
+    )
     return text, keyboard
 
 
@@ -200,12 +184,7 @@ async def _send_product_details(
 
 def create_catalog_router() -> Router:
     router = Router(name="catalog")
-    router.message.register(open_catalog, Command("products"), F.chat.type == ChatType.PRIVATE)
-    router.message.register(
-        open_catalog, F.text.in_(PRODUCT_SHORTCUT_LABELS), F.chat.type == ChatType.PRIVATE
-    )
     private_chat = F.message.chat.type == ChatType.PRIVATE
-    router.callback_query.register(open_catalog_from_menu, F.data == "menu:shop", private_chat)
     router.callback_query.register(handle_catalog_button, CatalogButton.filter(), private_chat)
     router.callback_query.register(
         handle_invalid_catalog_button, F.data.startswith("catalog:"), private_chat
