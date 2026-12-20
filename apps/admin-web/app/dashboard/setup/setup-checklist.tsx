@@ -35,6 +35,7 @@ import {
   botSourcePath,
   botsPath,
   categoryPath,
+  menuPath,
   productPath,
   shopContentPath,
 } from "@/lib/admin-navigation"
@@ -323,6 +324,12 @@ function ScopedSetupChecklist({ botId }: { botId: number | null }) {
                     <Button variant="outline" size="sm" nativeButton={false} render={<Link href={shopContentPath} />}>
                       {t("setup.step.shop_branding.action")}
                       <ArrowRightIcon className="size-3.5" />
+                    </Button>
+                  ) : null}
+
+                  {step.key === "shop_branding" ? (
+                    <Button variant="ghost" size="sm" nativeButton={false} render={<Link href={menuPath} />}>
+                      {t("nav.menu")} ({t("common.optional")})
                     </Button>
                   ) : null}
 

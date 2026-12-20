@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
-from sqlalchemy import ScalarSelect, case, func, or_, select
+from sqlalchemy import ScalarSelect, case, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -12,7 +12,14 @@ from telebot_studio.catalog_admin import (
     ProductChange,
     ProductOperation,
 )
-from telebot_studio.db.models import CatalogAdminAudit, CatalogCategory, CatalogProduct
+from telebot_studio.db.models import (
+    BotSetting,
+    CatalogAdminAudit,
+    CatalogCategory,
+    CatalogProduct,
+    SupplierSource,
+)
+from telebot_studio.suppliers.pricing import calculate_reseller_price_vnd
 
 
 class CategoryDeleteResult(StrEnum):
@@ -33,6 +40,7 @@ class ProductAdminRow:
     category_name_en: str
     category_name_vi: str
     category_is_visible: bool
+    source_name: str | None = None
 
 
 def _like_pattern(query: str) -> str | None:
@@ -226,6 +234,77 @@ class CatalogRepository:
             )
         return category_id
 
+    async def _cascade_delete_categories(
+        self,
+        category_ids: Sequence[int],
+        *,
+        actor_telegram_id: int | None,
+        actor_user_id: int | None,
+    ) -> CategoryDeleteResult:
+        try:
+            async with self._sessions.begin() as session:
+                categories = list(
+                    (
+                        await session.scalars(
+                            select(CatalogCategory)
+                            .where(
+                                CatalogCategory.bot_id == self._bot_id,
+                                CatalogCategory.id.in_(category_ids),
+                            )
+                            .order_by(CatalogCategory.id)
+                        )
+                    ).all()
+                )
+                if len(categories) != len(category_ids):
+                    return CategoryDeleteResult.NOT_FOUND
+                product_ids = list(
+                    (
+                        await session.scalars(
+                            select(CatalogProduct.id)
+                            .where(
+                                CatalogProduct.bot_id == self._bot_id,
+                                CatalogProduct.category_id.in_(category_ids),
+                            )
+                            .order_by(CatalogProduct.id)
+                        )
+                    ).all()
+                )
+                if product_ids:
+                    await session.execute(
+                        delete(CatalogProduct).where(
+                            CatalogProduct.bot_id == self._bot_id,
+                            CatalogProduct.category_id.in_(category_ids),
+                        )
+                    )
+                for category in categories:
+                    await session.delete(category)
+                await session.flush()
+                for product_id in product_ids:
+                    session.add(
+                        CatalogAdminAudit(
+                            bot_id=self._bot_id,
+                            actor_telegram_id=actor_telegram_id,
+                            actor_user_id=actor_user_id,
+                            action=ProductOperation.DELETE.value,
+                            entity_type="product",
+                            entity_id=product_id,
+                        )
+                    )
+                for category in categories:
+                    session.add(
+                        CatalogAdminAudit(
+                            bot_id=self._bot_id,
+                            actor_telegram_id=actor_telegram_id,
+                            actor_user_id=actor_user_id,
+                            action=CategoryOperation.DELETE.value,
+                            entity_type="category",
+                            entity_id=category.id,
+                        )
+                    )
+        except IntegrityError:
+            return CategoryDeleteResult.HAS_PRODUCTS
+        return CategoryDeleteResult.DELETED
+
     async def delete_category(
         self,
         category_id: int,
@@ -233,41 +312,11 @@ class CatalogRepository:
         actor_telegram_id: int | None = None,
         actor_user_id: int | None = None,
     ) -> CategoryDeleteResult:
-        try:
-            async with self._sessions.begin() as session:
-                category = await session.scalar(
-                    select(CatalogCategory).where(
-                        CatalogCategory.bot_id == self._bot_id,
-                        CatalogCategory.id == category_id,
-                    )
-                )
-                if category is None:
-                    return CategoryDeleteResult.NOT_FOUND
-                has_product = await session.scalar(
-                    select(CatalogProduct.id)
-                    .where(
-                        CatalogProduct.bot_id == self._bot_id,
-                        CatalogProduct.category_id == category_id,
-                    )
-                    .limit(1)
-                )
-                if has_product is not None:
-                    return CategoryDeleteResult.HAS_PRODUCTS
-                await session.delete(category)
-                await session.flush()
-                session.add(
-                    CatalogAdminAudit(
-                        bot_id=self._bot_id,
-                        actor_telegram_id=actor_telegram_id,
-                        actor_user_id=actor_user_id,
-                        action=CategoryOperation.DELETE.value,
-                        entity_type="category",
-                        entity_id=category_id,
-                    )
-                )
-        except IntegrityError:
-            return CategoryDeleteResult.HAS_PRODUCTS
-        return CategoryDeleteResult.DELETED
+        return await self._cascade_delete_categories(
+            (category_id,),
+            actor_telegram_id=actor_telegram_id,
+            actor_user_id=actor_user_id,
+        )
 
     async def _reorder_entities(
         self,
@@ -397,47 +446,11 @@ class CatalogRepository:
         actor_telegram_id: int | None = None,
         actor_user_id: int | None = None,
     ) -> CategoryDeleteResult:
-        try:
-            async with self._sessions.begin() as session:
-                categories = list(
-                    (
-                        await session.scalars(
-                            select(CatalogCategory).where(
-                                CatalogCategory.bot_id == self._bot_id,
-                                CatalogCategory.id.in_(category_ids),
-                            )
-                        )
-                    ).all()
-                )
-                if len(categories) != len(category_ids):
-                    return CategoryDeleteResult.NOT_FOUND
-                has_product = await session.scalar(
-                    select(CatalogProduct.id)
-                    .where(
-                        CatalogProduct.bot_id == self._bot_id,
-                        CatalogProduct.category_id.in_(category_ids),
-                    )
-                    .limit(1)
-                )
-                if has_product is not None:
-                    return CategoryDeleteResult.HAS_PRODUCTS
-                for category in categories:
-                    await session.delete(category)
-                await session.flush()
-                for category in categories:
-                    session.add(
-                        CatalogAdminAudit(
-                            bot_id=self._bot_id,
-                            actor_telegram_id=actor_telegram_id,
-                            actor_user_id=actor_user_id,
-                            action=CategoryOperation.DELETE.value,
-                            entity_type="category",
-                            entity_id=category.id,
-                        )
-                    )
-        except IntegrityError:
-            return CategoryDeleteResult.HAS_PRODUCTS
-        return CategoryDeleteResult.DELETED
+        return await self._cascade_delete_categories(
+            category_ids,
+            actor_telegram_id=actor_telegram_id,
+            actor_user_id=actor_user_id,
+        )
 
     async def get_admin_product_page(
         self,
@@ -446,11 +459,21 @@ class CatalogRepository:
         limit: int,
         is_visible: bool | None,
         category_id: int | None = None,
+        source_id: int | None = None,
+        stock: str = "all",
         query: str = "",
     ) -> tuple[list[ProductAdminRow], int, dict[str, int]]:
         filters = [CatalogProduct.bot_id == self._bot_id]
         if category_id is not None:
             filters.append(CatalogProduct.category_id == category_id)
+        if source_id is not None:
+            filters.append(CatalogProduct.source_id == source_id)
+        if stock == "in_stock":
+            filters.append(
+                or_(CatalogProduct.stock_quantity.is_(None), CatalogProduct.stock_quantity > 0)
+            )
+        elif stock == "out_of_stock":
+            filters.append(CatalogProduct.stock_quantity == 0)
         pattern = _like_pattern(query)
         if pattern is not None:
             filters.append(
@@ -468,8 +491,10 @@ class CatalogRepository:
                 CatalogCategory.name_en,
                 CatalogCategory.name_vi,
                 CatalogCategory.is_visible,
+                SupplierSource.name,
             )
             .join(CatalogCategory, CatalogProduct.category_id == CatalogCategory.id)
+            .outerjoin(SupplierSource, CatalogProduct.source_id == SupplierSource.id)
             .where(*filters)
         )
         counts_query = (
@@ -495,8 +520,8 @@ class CatalogRepository:
             all_count, published_count, hidden_count = (await session.execute(counts_query)).one()
             rows = (await session.execute(page)).all()
             items = [
-                ProductAdminRow(product, cat_en, cat_vi, bool(cat_vis))
-                for product, cat_en, cat_vi, cat_vis in rows
+                ProductAdminRow(product, cat_en, cat_vi, bool(cat_vis), source_name)
+                for product, cat_en, cat_vi, cat_vis, source_name in rows
             ]
             total, counts = _status_counts(all_count, published_count, hidden_count, is_visible)
             return items, total, counts
@@ -508,16 +533,18 @@ class CatalogRepository:
                 CatalogCategory.name_en,
                 CatalogCategory.name_vi,
                 CatalogCategory.is_visible,
+                SupplierSource.name,
             )
             .join(CatalogCategory, CatalogProduct.category_id == CatalogCategory.id)
+            .outerjoin(SupplierSource, CatalogProduct.source_id == SupplierSource.id)
             .where(CatalogProduct.bot_id == self._bot_id, CatalogProduct.id == product_id)
         )
         async with self._sessions() as session:
             row = (await session.execute(statement)).one_or_none()
             if row is None:
                 return None
-            product, cat_en, cat_vi, cat_vis = row
-            return ProductAdminRow(product, cat_en, cat_vi, bool(cat_vis))
+            product, cat_en, cat_vi, cat_vis, source_name = row
+            return ProductAdminRow(product, cat_en, cat_vi, bool(cat_vis), source_name)
 
     async def save_product(
         self,
@@ -526,7 +553,7 @@ class CatalogRepository:
         actor_telegram_id: int | None = None,
         actor_user_id: int | None = None,
     ) -> tuple[ProductSaveStatus, int | None]:
-        values = change.values()
+        values = dict(change.values())
         async with self._sessions.begin() as session:
             if change.operation in {ProductOperation.CREATE, ProductOperation.EDIT}:
                 category = await session.scalar(
@@ -538,6 +565,7 @@ class CatalogRepository:
                 if category is None:
                     return ProductSaveStatus.CATEGORY_NOT_FOUND, None
             if change.operation == ProductOperation.CREATE:
+                values.setdefault("pricing_mode", "manual")
                 product = CatalogProduct(bot_id=self._bot_id, **values)
                 session.add(product)
                 await session.flush()
@@ -552,6 +580,19 @@ class CatalogRepository:
                 )
                 if product is None:
                     return ProductSaveStatus.NOT_FOUND, None
+                if change.operation == ProductOperation.EDIT:
+                    if (
+                        product.source_id is not None
+                        and values["category_id"] != product.category_id
+                    ):
+                        values["category_locked"] = True
+                    target_pricing_mode = values.get("pricing_mode", product.pricing_mode)
+                    if target_pricing_mode == "markup" and product.source_price_vnd is not None:
+                        setting = await session.get(BotSetting, self._bot_id)
+                        markup_percent = setting.markup_percent if setting is not None else None
+                        values["price_vnd"] = calculate_reseller_price_vnd(
+                            product.source_price_vnd, markup_percent
+                        )
                 if all(getattr(product, key) == value for key, value in values.items()):
                     return ProductSaveStatus.SAVED, product.id
                 for key, value in values.items():

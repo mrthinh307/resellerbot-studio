@@ -115,6 +115,11 @@ class BotSetting(Base):
     sync_source_notifications: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=true()
     )
+    auto_sync_catalog: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=true())
+    catalog_category_rows: Mapped[int] = mapped_column(Integer, nullable=False, server_default="4")
+    catalog_category_columns: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="2"
+    )
     require_channel_join: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=false()
     )
@@ -137,12 +142,31 @@ class BotSetting(Base):
     )
 
 
+class BotMenu(Base):
+    __tablename__ = "bot_menus"
+
+    bot_id: Mapped[int] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), primary_key=True)
+    draft_config: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    published_config: Mapped[dict] = mapped_column(JSON, nullable=False)
+    previous_config: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    revision: Mapped[int] = mapped_column(server_default="0")
+    published_version: Mapped[int] = mapped_column(server_default="1")
+    commands_synced_version: Mapped[int | None]
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.current_timestamp(),
+        onupdate=func.current_timestamp(),
+    )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class UserPreference(Base):
     __tablename__ = "user_preferences"
 
     bot_id: Mapped[int] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), primary_key=True)
     telegram_user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     language: Mapped[str] = mapped_column(String(2), nullable=False)
+    last_menu_version: Mapped[int | None]
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.current_timestamp()
     )
@@ -158,6 +182,7 @@ class CatalogCategory(Base):
     __tablename__ = "catalog_categories"
     __table_args__ = (
         Index("ix_catalog_categories_listing", "bot_id", "is_visible", "sort_order", "id"),
+        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -172,6 +197,24 @@ class CatalogProduct(Base):
     __tablename__ = "catalog_products"
     __table_args__ = (
         CheckConstraint("price_vnd > 0", name="ck_catalog_products_price_positive"),
+        CheckConstraint(
+            "pricing_mode IN ('manual', 'markup')",
+            name="ck_catalog_products_pricing_mode",
+        ),
+        CheckConstraint(
+            "stock_quantity IS NULL OR stock_quantity >= 0",
+            name="ck_catalog_products_stock_nonnegative",
+        ),
+        CheckConstraint(
+            "source_price_vnd IS NULL OR source_price_vnd > 0",
+            name="ck_catalog_products_source_price_positive",
+        ),
+        UniqueConstraint(
+            "bot_id",
+            "source_id",
+            "external_product_id",
+            name="uq_catalog_products_bot_source_external",
+        ),
         Index(
             "ix_catalog_products_listing",
             "bot_id",
@@ -180,18 +223,34 @@ class CatalogProduct(Base):
             "sort_order",
             "id",
         ),
+        Index("ix_catalog_products_source_id", "source_id"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     bot_id: Mapped[int] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), nullable=False)
     category_id: Mapped[int] = mapped_column(ForeignKey("catalog_categories.id"))
+    source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("supplier_sources.id", ondelete="SET NULL"), nullable=True
+    )
+    external_product_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    external_product_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    purchase_requirements: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     name_vi: Mapped[str] = mapped_column(String(120))
     name_en: Mapped[str] = mapped_column(String(120))
     description_vi: Mapped[str] = mapped_column(Text, server_default="")
     description_en: Mapped[str] = mapped_column(Text, server_default="")
     price_vnd: Mapped[int] = mapped_column(BigInteger)
+    source_price_vnd: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    stock_quantity: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pricing_mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="manual", server_default="manual"
+    )
     sort_order: Mapped[int] = mapped_column(server_default="0")
     is_visible: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    category_locked: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class CatalogAdminAudit(Base):
@@ -242,6 +301,7 @@ class SupplierSource(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="connected")
     balance_vnd: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
     catalog_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    category_rules: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.current_timestamp()

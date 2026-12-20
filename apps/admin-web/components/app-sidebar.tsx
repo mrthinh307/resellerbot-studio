@@ -44,6 +44,7 @@ import {
   botSourcePath,
   botsPath,
   categoryPath,
+  menuPath,
   productPath,
   setupPath,
   shopContentPath,
@@ -86,6 +87,7 @@ function getNavigation(
       items: [
         { title: t("nav.botSource"), url: botSourcePath },
         { title: t("nav.shopContent"), url: shopContentPath },
+        { title: t("nav.menu"), url: menuPath },
       ],
     },
     {

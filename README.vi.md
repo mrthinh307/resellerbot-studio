@@ -23,7 +23,9 @@ Cài GNU Make, Python 3.13 và Node.js 24 rồi chạy các lệnh sau từ gố
 | `make -f Makefile bot` | Chạy bot Telegram trong terminal hiện tại |
 | `make -f Makefile api` | Chạy API quản trị cho Admin Web |
 | `make -f Makefile web` | Mở Admin Web tại `http://127.0.0.1:3000/dashboard` |
-| `make -f Makefile test` | Chạy kiểm thử Python |
+| `make -f Makefile test-file FILE=test_language.py` | Chạy một file test backend trên SQLite tạm |
+| `make -f Makefile test` | Chạy toàn bộ test backend trên SQLite tạm |
+| `make -f Makefile test-postgres` | Chạy toàn bộ test backend trên PostgreSQL dành riêng cho kiểm thử |
 | `make -f Makefile check` | Chạy kiểm thử Python, Ruff và lint frontend |
 | `make -f Makefile build` | Build Admin Web |
 
@@ -51,6 +53,12 @@ Nếu chưa có `.env`, sao chép `.env.example` thành `.env` ở gốc repo r�
 
 Cài Node.js 24 và làm theo [hướng dẫn Admin Web](apps/admin-web/README.md) để thiết lập đăng nhập Admin Portal và quản lý bot, danh mục.
 
+## Cấu hình menu
+
+Chọn bot rồi mở **Cấu hình Bot → Menu bot**. Chọn mẫu hoặc bắt đầu từ menu trống, chỉnh lời chào VI/EN, bàn phím nhanh, menu nội tuyến và danh sách lệnh. **Lưu nháp** để chỉnh tiếp, **Xuất bản** để áp dụng, hoặc **Khôi phục bản trước** để đưa phiên bản trước vào bản nháp. Bot mới chỉ yêu cầu chọn ngôn ngữ rồi gửi lời chào. Migration `0008` bảo toàn bố cục và điều kiện hiển thị của bot cũ.
+
+Shop quản lý menu độc lập với đồng bộ sản phẩm. Nếu lệnh Telegram đang chờ cập nhật, chọn **Đồng bộ lại lệnh**. Gửi `/start` trong chat riêng để làm mới bàn phím. Xem [hướng dẫn cấu hình](docs/menu-builder.md) và chạy `npm run test:e2e:menu` trong `apps/admin-web/` để kiểm tra trình chỉnh sửa trên dữ liệu tạm.
+
 ## Quản lý danh mục
 
 Điền ID người dùng Telegram dạng số của bạn vào `OWNER_TELEGRAM_ID` trong `.env` rồi khởi động lại bot. Trong chat riêng với bot, gửi `/admin` và chọn **Danh mục**. Danh mục mới mặc định ẩn. Bấm **Công khai** khi đã sẵn sàng hiển thị cho khách. Dùng `/cancel` để hủy biểu mẫu đang nhập. Để trống cấu hình Owner nếu cần tắt quyền quản trị.
@@ -61,8 +69,12 @@ Trước commit đầu tiên, hãy stage các file dự định commit để `--
 
 ```powershell
 .\.venv\Scripts\python.exe -m pre_commit run --all-files
-.\.venv\Scripts\python.exe -m unittest discover -s apps/platform-backend/tests
+.\.venv\Scripts\python.exe apps/platform-backend/tests/run.py
 ```
+
+Trong lúc sửa, thêm `-p test_language.py` để chạy riêng một file. Lệnh `make -f Makefile check` đã bao gồm toàn bộ test backend.
+
+Để chạy PostgreSQL, đặt `TEST_DATABASE_URL` trong shell rồi thêm `--postgres` vào lệnh Python. Dùng database dành riêng cho kiểm thử vì các test sẽ xóa và tạo lại schema `public`. Lệnh đọc URL từ môi trường của tiến trình trước khi nạp test.
 
 Nếu Ruff báo lỗi import hoặc định dạng, chạy các lệnh sau rồi xem lại diff trước khi stage.
 

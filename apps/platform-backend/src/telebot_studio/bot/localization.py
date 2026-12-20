@@ -85,6 +85,8 @@ CATALOG_TEXT = {
         "empty_categories": "Chưa có danh mục sản phẩm đang hiển thị.",
         "empty_products": "Danh mục này chưa có sản phẩm đang hiển thị.",
         "price": "Giá niêm yết",
+        "stock": "Tồn kho",
+        "out_of_stock": "Hết hàng",
         "refresh": "🔄 Cập nhật sản phẩm",
         "previous": "◀ Trang trước",
         "next": "Trang sau ▶",
@@ -96,6 +98,8 @@ CATALOG_TEXT = {
         "empty_categories": "No product categories are available yet.",
         "empty_products": "No products are available in this category yet.",
         "price": "List price",
+        "stock": "Stock",
+        "out_of_stock": "Out of stock",
         "refresh": "🔄 Refresh products",
         "previous": "◀ Previous",
         "next": "Next ▶",
@@ -121,6 +125,11 @@ NO_TELEGRAM_USERNAME = {"vi": "Chưa đặt username", "en": "No username set"}
 INVALID_MENU = {
     "vi": "Mục này không còn khả dụng. Gửi /start để mở lại menu.",
     "en": "This option is unavailable. Send /start to reopen the menu.",
+}
+
+COMMAND_DISABLED_TEXT = {
+    "vi": "Chức năng này chưa được bật. Gửi /menu để xem các mục hiện có.",
+    "en": "This feature is not enabled. Send /menu to see available options.",
 }
 
 INVALID_LANGUAGE = {
@@ -186,6 +195,8 @@ def main_menu_text(language: str, ctx: BotContext) -> str:
 
 
 def inline_menu_text(language: str, ctx: BotContext) -> str:
+    if ctx.menu_version > 0:
+        return INLINE_MENU_PROMPT[language]
     return f"{main_menu_text(language, ctx)}\n\n{INLINE_MENU_PROMPT[language]}"
 
 

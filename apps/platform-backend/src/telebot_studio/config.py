@@ -150,3 +150,31 @@ def load_polling_reconcile_interval() -> float:
     if not math.isfinite(interval) or interval < 3.0:
         raise SystemExit("BOT_RECONCILE_INTERVAL_SECONDS must be a finite number >= 3.0.")
     return interval
+
+
+def load_supplier_sync_interval() -> float:
+    load_environment()
+    raw = os.getenv("SUPPLIER_SYNC_INTERVAL_SECONDS", "").strip()
+    if not raw:
+        return 300.0
+    try:
+        interval = float(raw)
+    except ValueError:
+        raise SystemExit(
+            "SUPPLIER_SYNC_INTERVAL_SECONDS must be 0 or a finite number >= 30.0."
+        ) from None
+    if not math.isfinite(interval) or (interval != 0.0 and interval < 30.0):
+        raise SystemExit("SUPPLIER_SYNC_INTERVAL_SECONDS must be 0 or a finite number >= 30.0.")
+    return interval
+
+
+def load_usd_to_vnd_rate() -> int:
+    load_environment()
+    raw = os.getenv("USD_TO_VND_RATE", "").strip()
+    if not raw:
+        return 25_000
+    if len(raw) <= 12 and raw.isascii() and raw.isdecimal():
+        rate = int(raw)
+        if rate > 0:
+            return rate
+    raise SystemExit("USD_TO_VND_RATE must be a positive integer.")

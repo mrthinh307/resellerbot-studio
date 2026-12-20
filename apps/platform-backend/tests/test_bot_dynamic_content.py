@@ -189,7 +189,7 @@ class BotContextUnitTests(IsolatedAsyncioTestCase):
         cache.delete(1, "h1")
         self.assertIsNone(cache.get(1, "h1"))
 
-    async def test_database_bot_context_loader_loads_with_and_without_settings(self) -> None:
+    async def test_database_context_loads_catalog_grid_settings(self) -> None:
         url = await prepare_test_database(self, "context_loader.db")
         engine = await self.enterAsyncContext(database_engine(url))
         await upgrade_database(engine)
@@ -226,6 +226,8 @@ class BotContextUnitTests(IsolatedAsyncioTestCase):
                     zalo_support="0909000111",
                     require_channel_join=True,
                     show_api_key_button=False,
+                    catalog_category_rows=3,
+                    catalog_category_columns=4,
                     completion_templates={},
                 )
             )
@@ -239,12 +241,16 @@ class BotContextUnitTests(IsolatedAsyncioTestCase):
         self.assertEqual(ctx1.owner_telegram_id, 101)
         self.assertTrue(ctx1.require_channel_join)
         self.assertFalse(ctx1.show_api_key_button)
+        self.assertEqual(ctx1.catalog_category_rows, 3)
+        self.assertEqual(ctx1.catalog_category_columns, 4)
 
         ctx2 = await loader.load_bot_context(bot_no_settings_id)
         self.assertIsNotNone(ctx2)
         self.assertEqual(ctx2.display_name, "Bare Bot")
         self.assertEqual(ctx2.status, "paused")
         self.assertEqual(ctx2.enabled_modules, ())
+        self.assertEqual(ctx2.catalog_category_rows, 4)
+        self.assertEqual(ctx2.catalog_category_columns, 2)
 
         self.assertIsNone(await loader.load_bot_context(9999))
 

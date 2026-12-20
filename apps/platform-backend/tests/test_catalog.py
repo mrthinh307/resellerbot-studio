@@ -155,6 +155,76 @@ class CatalogFlowTests(IsolatedAsyncioTestCase):
         back = await self.screen(self.button(group, "⬅️ Danh mục").callback_data)
         self.assertEqual(back.reply_markup, second.reply_markup)
 
+    async def test_categories_keyboard_uses_configured_columns_and_page_size(self) -> None:
+        self.dispatcher = create_dispatcher(
+            self.users,
+            CatalogRepository(self.sessions),
+            bot_context=BotContext(
+                bot_id=1,
+                enabled_modules=("store",),
+                catalog_category_rows=2,
+                catalog_category_columns=3,
+            ),
+        )
+        async with self.sessions.begin() as session:
+            for identifier in range(4, 9):
+                session.add(
+                    CatalogCategory(
+                        bot_id=1,
+                        id=identifier,
+                        name_vi=f"Nhóm {identifier}",
+                        name_en=f"Group {identifier}",
+                        is_visible=True,
+                    )
+                )
+
+        first = await self.new_message("menu:shop")
+        keyboard = first.reply_markup.inline_keyboard
+        self.assertEqual([len(row) for row in keyboard[:2]], [3, 3])
+        self.assertEqual(
+            self.labels(first)[:6],
+            ["Giấy phép", "Tài nguyên", "Nhóm 4", "Nhóm 5", "Nhóm 6", "Nhóm 7"],
+        )
+        self.assertIn("Trang sau ▶", self.labels(first))
+
+        second = await self.screen(self.button(first, "Trang sau ▶").callback_data)
+        self.assertEqual(self.labels(second)[0], "Nhóm 8")
+        self.assertNotIn("Trang sau ▶", self.labels(second))
+
+    async def test_default_category_grid_stays_four_by_two(self) -> None:
+        async with self.sessions.begin() as session:
+            for identifier in range(4, 10):
+                session.add(
+                    CatalogCategory(
+                        bot_id=1,
+                        id=identifier,
+                        name_vi=f"Nhóm {identifier}",
+                        name_en=f"Group {identifier}",
+                        is_visible=True,
+                    )
+                )
+
+        exactly_full = await self.new_message("menu:shop")
+        self.assertEqual(
+            [len(row) for row in exactly_full.reply_markup.inline_keyboard[:4]], [2] * 4
+        )
+        self.assertNotIn("Trang sau ▶", self.labels(exactly_full))
+
+        async with self.sessions.begin() as session:
+            session.add(
+                CatalogCategory(
+                    bot_id=1,
+                    id=10,
+                    name_vi="Nhóm 10",
+                    name_en="Group 10",
+                    is_visible=True,
+                )
+            )
+        overflow = await self.screen(
+            self.button(exactly_full, "🔄 Cập nhật sản phẩm").callback_data
+        )
+        self.assertIn("Trang sau ▶", self.labels(overflow))
+
     async def test_stale_and_malformed_buttons_are_acknowledged_without_showing_hidden_data(
         self,
     ) -> None:

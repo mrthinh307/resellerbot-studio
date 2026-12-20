@@ -79,7 +79,7 @@ class Migration0006AndHelpersTests(IsolatedAsyncioTestCase):
             async with engine.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0006_supplier_sources",
+                    "0011_category_grid_settings",
                 )
 
                 def _inspect_schema(sync_conn):
@@ -131,7 +131,7 @@ class Migration0006AndHelpersTests(IsolatedAsyncioTestCase):
             async with engine.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0006_supplier_sources",
+                    "0011_category_grid_settings",
                 )
 
     def test_normalize_completion_templates_and_e2e_verifier(self) -> None:
@@ -282,6 +282,7 @@ class BotConfigApiTests(TestCase):
         bot1_data = bot1_cfg.json()
         self.assertEqual(bot1_data["bot_id"], 1)
         self.assertEqual(bot1_data["settings"]["shop_name"], "SUPER MAX STORE")
+        self.assertTrue(bot1_data["settings"]["auto_sync_catalog"])
         self.assertEqual(
             bot1_data["settings"]["completion_templates"], DEFAULT_COMPLETION_TEMPLATES
         )
@@ -311,6 +312,7 @@ class BotConfigApiTests(TestCase):
         synthesized = self.owner_a_client.get(f"/api/admin/bots/{bot_id}/config")
         self.assertEqual(synthesized.status_code, 200)
         self.assertEqual(synthesized.json()["settings"]["shop_name"], "Alpha Shop")
+        self.assertTrue(synthesized.json()["settings"]["auto_sync_catalog"])
         self.assertEqual(synthesized.json()["token_masked"], "111111***2345")
         self.assertNotIn("AAH_valid_token_one", synthesized.text)
 
@@ -403,13 +405,15 @@ class BotConfigApiTests(TestCase):
         self.assertEqual(valid_zalo_resp.json()["settings"]["zalo_support"], "0909123456")
 
         # Empty shop_name in existing row stays "" (not replaced by bot.name).
+        # Also verify auto_sync_catalog=False persists via PUT.
         empty_shop = self.owner_a_client.put(
             f"/api/admin/bots/{bot_id}/config",
             headers=HEADERS,
-            json=self._base_config_payload(shop_name=""),
+            json=self._base_config_payload(shop_name="", auto_sync_catalog=False),
         )
         self.assertEqual(empty_shop.status_code, 200)
         self.assertEqual(empty_shop.json()["settings"]["shop_name"], "")
+        self.assertFalse(empty_shop.json()["settings"]["auto_sync_catalog"])
 
         # Rotating token clears verification and encrypts new token.
         rotated = self.owner_a_client.put(
@@ -453,6 +457,7 @@ class BotConfigApiTests(TestCase):
         self.assertIsNone(reset_json["settings"]["markup_percent"])
         self.assertEqual(reset_json["settings"]["base_currency"], "locale_default")
         self.assertTrue(reset_json["settings"]["sync_source_notifications"])
+        self.assertTrue(reset_json["settings"]["auto_sync_catalog"])
         self.assertFalse(reset_json["settings"]["require_channel_join"])
         self.assertEqual(
             reset_json["settings"]["completion_templates"], DEFAULT_COMPLETION_TEMPLATES
@@ -468,6 +473,72 @@ class BotConfigApiTests(TestCase):
         self.assertFalse(cleared_token.json()["has_token"])
         self.assertIsNone(cleared_token.json()["token_masked"])
         self.assertFalse(cleared_token.json()["is_verified"])
+
+    def test_category_grid_settings_default_and_put_round_trip(self) -> None:
+        self._sign_in(self.admin_client, ADMIN_EMAIL, ADMIN_PASSWORD)
+        self._create_tenant_with_owner("Tenant A", "tenant-a", OWNER_A_EMAIL, OWNER_A_PASSWORD)
+        self._sign_in(self.owner_a_client, OWNER_A_EMAIL, OWNER_A_PASSWORD)
+        bot = self._create_bot(self.owner_a_client, "Alpha Shop", "alpha-shop")
+
+        config_path = f"/api/admin/bots/{bot['id']}/config"
+        initial = self.owner_a_client.get(config_path)
+        self.assertEqual(initial.status_code, 200)
+        self.assertEqual(initial.json()["settings"]["catalog_category_rows"], 4)
+        self.assertEqual(initial.json()["settings"]["catalog_category_columns"], 2)
+
+        saved = self.owner_a_client.put(
+            config_path,
+            headers=HEADERS,
+            json=self._base_config_payload(catalog_category_rows=5, catalog_category_columns=3),
+        )
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.json()["settings"]["catalog_category_rows"], 5)
+        self.assertEqual(saved.json()["settings"]["catalog_category_columns"], 3)
+
+        reread = self.owner_a_client.get(config_path)
+        self.assertEqual(reread.json()["settings"]["catalog_category_rows"], 5)
+        self.assertEqual(reread.json()["settings"]["catalog_category_columns"], 3)
+
+    def test_category_grid_settings_reject_invalid_dimensions(self) -> None:
+        self._sign_in(self.admin_client, ADMIN_EMAIL, ADMIN_PASSWORD)
+        config_path = "/api/admin/bots/1/config"
+        invalid_dimensions = (
+            {"catalog_category_rows": 0, "catalog_category_columns": 2},
+            {"catalog_category_rows": 101, "catalog_category_columns": 1},
+            {"catalog_category_rows": 1, "catalog_category_columns": 0},
+            {"catalog_category_rows": 1, "catalog_category_columns": 11},
+            {"catalog_category_rows": 34, "catalog_category_columns": 3},
+        )
+
+        for dimensions in invalid_dimensions:
+            with self.subTest(dimensions=dimensions):
+                response = self.admin_client.put(
+                    config_path,
+                    headers=HEADERS,
+                    json=self._base_config_payload(**dimensions),
+                )
+                self.assertEqual(response.status_code, 422)
+
+    def test_category_grid_settings_remain_scoped_to_bot(self) -> None:
+        self._sign_in(self.admin_client, ADMIN_EMAIL, ADMIN_PASSWORD)
+        self._create_tenant_with_owner("Tenant A", "tenant-a", OWNER_A_EMAIL, OWNER_A_PASSWORD)
+        self._create_tenant_with_owner("Tenant B", "tenant-b", OWNER_B_EMAIL, OWNER_B_PASSWORD)
+        self._sign_in(self.owner_a_client, OWNER_A_EMAIL, OWNER_A_PASSWORD)
+        self._sign_in(self.owner_b_client, OWNER_B_EMAIL, OWNER_B_PASSWORD)
+        bot_a = self._create_bot(self.owner_a_client, "Alpha Shop", "alpha-shop")
+        bot_b = self._create_bot(self.owner_b_client, "Beta Shop", "beta-shop")
+
+        updated_a = self.owner_a_client.put(
+            f"/api/admin/bots/{bot_a['id']}/config",
+            headers=HEADERS,
+            json=self._base_config_payload(catalog_category_rows=5, catalog_category_columns=3),
+        )
+        self.assertEqual(updated_a.status_code, 200)
+
+        config_b = self.owner_b_client.get(f"/api/admin/bots/{bot_b['id']}/config")
+        self.assertEqual(config_b.status_code, 200)
+        self.assertEqual(config_b.json()["settings"]["catalog_category_rows"], 4)
+        self.assertEqual(config_b.json()["settings"]["catalog_category_columns"], 2)
 
     def test_supplier_sources_encryption_crud_and_cross_tenant_bot_isolation(self) -> None:
         self._sign_in(self.admin_client, ADMIN_EMAIL, ADMIN_PASSWORD)

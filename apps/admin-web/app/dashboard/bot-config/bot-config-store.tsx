@@ -13,7 +13,9 @@ import {
 import { toast } from "sonner"
 
 import { useAdminSession } from "@/components/admin-session-provider"
+import { useCurrency } from "@/components/currency-provider"
 import { useLocale } from "@/components/locale-provider"
+import { invalidatePaginatedScope } from "@/lib/use-paginated-resource"
 import {
   AdminApiError,
   adminErrorText,
@@ -26,9 +28,13 @@ import {
   type BotItem,
   type BotSetupStatus,
   type BotStatus,
+  type CategoryGroupingConfig,
   type CompletionTemplatePair,
+  type GroupingApplyResponse,
+  type GroupingPreviewResponse,
   type SupplierProviderType,
   type SupplierSourceItem,
+  type SupplierSyncResult,
 } from "@/lib/admin-api"
 
 export type { ActivationChannel, BaseCurrencyMode, CompletionTemplatePair }
@@ -43,6 +49,9 @@ export type BotConfigDraft = {
   topicId: string
   chatIdOrUsername: string
   syncSourceNotifications: boolean
+  autoSyncCatalog: boolean
+  catalogCategoryRows: string
+  catalogCategoryColumns: string
   requireChannelJoin: boolean
   restockNotifications: boolean
   broadcastMirroring: boolean
@@ -82,6 +91,9 @@ const DEFAULT_BOT_DRAFT: BotConfigDraft = {
   topicId: "",
   chatIdOrUsername: "",
   syncSourceNotifications: true,
+  autoSyncCatalog: true,
+  catalogCategoryRows: "4",
+  catalogCategoryColumns: "2",
   requireChannelJoin: false,
   restockNotifications: false,
   broadcastMirroring: false,
@@ -134,6 +146,9 @@ function draftFromResponse(config: BotConfigResponse): BotConfigDraft {
     topicId: config.settings.topic_id,
     chatIdOrUsername: config.settings.chat_id_or_username,
     syncSourceNotifications: config.settings.sync_source_notifications,
+    autoSyncCatalog: config.settings.auto_sync_catalog,
+    catalogCategoryRows: String(config.settings.catalog_category_rows),
+    catalogCategoryColumns: String(config.settings.catalog_category_columns),
     requireChannelJoin: config.settings.require_channel_join,
     restockNotifications: config.settings.restock_notifications,
     broadcastMirroring: config.settings.broadcast_mirroring,
@@ -158,6 +173,7 @@ function draftFromResponse(config: BotConfigResponse): BotConfigDraft {
 type BotConfigContextValue = {
   botId: number | null
   botName: string
+  savedBanner: string | null
   botSlug: string
   botStatus: BotStatus
   hasToken: boolean
@@ -174,6 +190,8 @@ type BotConfigContextValue = {
   verifying: boolean
   resetting: boolean
   activating: boolean
+  testingSourceId: number | null
+  syncingSourceId: number | null
   isDirty: boolean
   reload: () => Promise<void>
   updateField: <K extends keyof BotConfigDraft>(key: K, value: BotConfigDraft[K]) => void
@@ -186,6 +204,17 @@ type BotConfigContextValue = {
     apiKey: string
   }) => Promise<void>
   removeSource: (id: number) => Promise<void>
+  testSource: (sourceId: number) => Promise<void>
+  syncSource: (sourceId: number) => Promise<SupplierSyncResult | null>
+  loadGroupingPreset: () => Promise<CategoryGroupingConfig>
+  previewSourceGrouping: (
+    sourceId: number,
+    config: CategoryGroupingConfig,
+  ) => Promise<GroupingPreviewResponse>
+  applySourceGrouping: (
+    sourceId: number,
+    config: CategoryGroupingConfig,
+  ) => Promise<GroupingApplyResponse | null>
   testTelegramConnection: () => Promise<void>
   saveConfig: () => Promise<boolean>
   resetDefaults: () => Promise<void>
@@ -214,6 +243,7 @@ function ScopedBotConfigProvider({
 }) {
   const router = useRouter()
   const { t } = useLocale()
+  const { formatPrice } = useCurrency()
   const { refreshSession } = useAdminSession()
 
   const [serverConfig, setServerConfig] = useState<BotConfigResponse | null>(null)
@@ -226,6 +256,8 @@ function ScopedBotConfigProvider({
   const [verifying, setVerifying] = useState(false)
   const [resetting, setResetting] = useState(false)
   const [activating, setActivating] = useState(false)
+  const [testingSourceId, setTestingSourceId] = useState<number | null>(null)
+  const [syncingSourceId, setSyncingSourceId] = useState<number | null>(null)
   const [verificationFailed, setVerificationFailed] = useState(false)
 
   const applyFullResponse = useCallback((config: BotConfigResponse) => {
@@ -363,42 +395,47 @@ function ScopedBotConfigProvider({
     }
 
     const trimmedToken = state.pendingBotToken.trim()
-    const payload: BotConfigUpdatePayload = {
-      owner_telegram_id: ownerTelegramId,
-      bot_token: trimmedToken || null,
-      shop_name: trimmedShopName,
-      tagline: state.tagline,
-      banner_data_url: state.bannerDataUrl,
-      banner_file_name: state.bannerFileName,
-      telegram_support: state.telegramSupport,
-      zalo_support: trimmedZalo,
-      custom_support_message: state.customSupportMessage,
-      channel_link: state.channelLink,
-      topic_id: state.topicId,
-      chat_id_or_username: state.chatIdOrUsername,
-      markup_percent: markupPercent,
-      base_currency: state.baseCurrency,
-      sync_source_notifications: state.syncSourceNotifications,
-      require_channel_join: state.requireChannelJoin,
-      restock_notifications: state.restockNotifications,
-      broadcast_mirroring: state.broadcastMirroring,
-      owner_order_alerts: state.ownerOrderAlerts,
-      show_api_key_button: state.showApiKeyButton,
-      completion_templates: {
-        email: { ...state.completionTemplates.email },
-        phone: { ...state.completionTemplates.phone },
-        custom: { ...state.completionTemplates.custom },
-      },
-    }
 
     setSaving(true)
     try {
+      const latest = await adminRequestForBot<BotConfigResponse>(botId, `/bots/${botId}/config`)
+      const payload: BotConfigUpdatePayload = {
+        owner_telegram_id: ownerTelegramId,
+        bot_token: trimmedToken || null,
+        shop_name: trimmedShopName,
+        tagline: state.tagline,
+        banner_data_url: state.bannerDataUrl,
+        banner_file_name: state.bannerFileName,
+        telegram_support: state.telegramSupport,
+        zalo_support: trimmedZalo,
+        custom_support_message: state.customSupportMessage,
+        channel_link: state.channelLink,
+        topic_id: state.topicId,
+        chat_id_or_username: state.chatIdOrUsername,
+        markup_percent: markupPercent,
+        base_currency: state.baseCurrency,
+        sync_source_notifications: state.syncSourceNotifications,
+        auto_sync_catalog: state.autoSyncCatalog,
+        catalog_category_rows: latest.settings.catalog_category_rows,
+        catalog_category_columns: latest.settings.catalog_category_columns,
+        require_channel_join: state.requireChannelJoin,
+        restock_notifications: state.restockNotifications,
+        broadcast_mirroring: state.broadcastMirroring,
+        owner_order_alerts: state.ownerOrderAlerts,
+        show_api_key_button: state.showApiKeyButton,
+        completion_templates: {
+          email: { ...state.completionTemplates.email },
+          phone: { ...state.completionTemplates.phone },
+          custom: { ...state.completionTemplates.custom },
+        },
+      }
       const updated = await adminRequestForBot<BotConfigResponse>(
         botId,
         `/bots/${botId}/config`,
         jsonRequest("PUT", payload),
       )
       applyFullResponse(updated)
+      invalidatePaginatedScope(botId)
       await refreshSession()
       toast.success(t("botConfig.saved"))
       return true
@@ -524,6 +561,188 @@ function ScopedBotConfigProvider({
     [botId, refreshServerSnapshotOnly, refreshSession, router, serverConfig?.sources, t],
   )
 
+  const testSource = useCallback(
+    async (sourceId: number) => {
+      if (botId === null) {
+        toast.error(t("api.botRequired"))
+        return
+      }
+
+      setTestingSourceId(sourceId)
+      try {
+        const updatedSource = await adminRequestForBot<SupplierSourceItem>(
+          botId,
+          `/bots/${botId}/sources/${sourceId}/test`,
+          { method: "POST" },
+        )
+        setServerConfig((prev) =>
+          prev
+            ? {
+                ...prev,
+                sources: prev.sources.map((src) =>
+                  src.id === updatedSource.id ? updatedSource : src,
+                ),
+              }
+            : prev,
+        )
+        toast.success(
+          t("botConfig.sourceTested", {
+            name: updatedSource.name,
+            balance: formatPrice(updatedSource.balance_vnd),
+          }),
+        )
+      } catch (error) {
+        if (error instanceof AdminApiError && error.status === 401) {
+          router.replace("/login")
+          return
+        }
+        toast.error(adminErrorText(error, t))
+        await refreshServerSnapshotOnly().catch(() => undefined)
+      } finally {
+        setTestingSourceId(null)
+      }
+    },
+    [botId, formatPrice, refreshServerSnapshotOnly, router, t],
+  )
+
+  const syncSource = useCallback(
+    async (sourceId: number): Promise<SupplierSyncResult | null> => {
+      if (botId === null) {
+        toast.error(t("api.botRequired"))
+        return null
+      }
+
+      setSyncingSourceId(sourceId)
+      try {
+        const result = await adminRequestForBot<SupplierSyncResult>(
+          botId,
+          `/bots/${botId}/sources/${sourceId}/sync`,
+          { method: "POST" },
+        )
+        setServerConfig((prev) =>
+          prev
+            ? {
+                ...prev,
+                sources: prev.sources.map((src) =>
+                  src.id === result.source.id ? result.source : src,
+                ),
+              }
+            : prev,
+        )
+        await Promise.all([refreshServerSnapshotOnly(), refreshSession()])
+        invalidatePaginatedScope(botId)
+        toast.success(
+          t("botConfig.sourceSynced", {
+            name: result.source.name,
+            created: result.created,
+            updated: result.updated,
+            outOfStock: result.out_of_stock,
+            total: result.total_remote,
+          }),
+        )
+        return result
+      } catch (error) {
+        if (error instanceof AdminApiError && error.status === 401) {
+          router.replace("/login")
+          return null
+        }
+        toast.error(adminErrorText(error, t))
+        await refreshServerSnapshotOnly().catch(() => undefined)
+        return null
+      } finally {
+        setSyncingSourceId(null)
+      }
+    },
+    [botId, refreshServerSnapshotOnly, refreshSession, router, t],
+  )
+
+  const loadGroupingPreset = useCallback(async (): Promise<CategoryGroupingConfig> => {
+    if (botId === null) {
+      throw new Error("No active bot selected")
+    }
+    try {
+      return await adminRequestForBot<CategoryGroupingConfig>(
+        botId,
+        `/bots/${botId}/sources/grouping-preset`,
+      )
+    } catch (error) {
+      if (error instanceof AdminApiError && error.status === 401) {
+        router.replace("/login")
+      }
+      throw error
+    }
+  }, [botId, router])
+
+  const previewSourceGrouping = useCallback(
+    async (
+      sourceId: number,
+      config: CategoryGroupingConfig,
+    ): Promise<GroupingPreviewResponse> => {
+      if (botId === null) {
+        throw new Error("No active bot selected")
+      }
+      try {
+        return await adminRequestForBot<GroupingPreviewResponse>(
+          botId,
+          `/bots/${botId}/sources/${sourceId}/grouping/preview`,
+          jsonRequest("POST", config),
+        )
+      } catch (error) {
+        if (error instanceof AdminApiError && error.status === 401) {
+          router.replace("/login")
+        }
+        throw error
+      }
+    },
+    [botId, router],
+  )
+
+  const applySourceGrouping = useCallback(
+    async (
+      sourceId: number,
+      config: CategoryGroupingConfig,
+    ): Promise<GroupingApplyResponse | null> => {
+      if (botId === null) {
+        toast.error(t("api.botRequired"))
+        return null
+      }
+      try {
+        const result = await adminRequestForBot<GroupingApplyResponse>(
+          botId,
+          `/bots/${botId}/sources/${sourceId}/grouping/apply`,
+          jsonRequest("POST", config),
+        )
+        setServerConfig((prev) =>
+          prev
+            ? {
+                ...prev,
+                sources: prev.sources.map((src) =>
+                  src.id === result.source.id ? result.source : src,
+                ),
+              }
+            : prev,
+        )
+        invalidatePaginatedScope(botId)
+        await Promise.all([refreshServerSnapshotOnly(), refreshSession()])
+        toast.success(
+          t("groupingSheet.appliedToast", {
+            moved: result.moved_count,
+            categories: result.categories_created,
+          }),
+        )
+        return result
+      } catch (error) {
+        if (error instanceof AdminApiError && error.status === 401) {
+          router.replace("/login")
+          return null
+        }
+        toast.error(adminErrorText(error, t))
+        return null
+      }
+    },
+    [botId, refreshServerSnapshotOnly, refreshSession, router, t],
+  )
+
   const resetDefaults = useCallback(async () => {
     if (botId === null) return
 
@@ -535,6 +754,7 @@ function ScopedBotConfigProvider({
         { method: "POST" },
       )
       applyFullResponse(updated)
+      invalidatePaginatedScope(botId)
       await refreshSession()
       toast.success(t("botConfig.resetSuccess"))
     } catch (error) {
@@ -582,6 +802,7 @@ function ScopedBotConfigProvider({
   const value = useMemo<BotConfigContextValue>(
     () => ({
       botId,
+      savedBanner: serverConfig?.settings.banner_data_url ?? null,
       botName: serverConfig?.name ?? "",
       botSlug: serverConfig?.slug ?? "",
       botStatus: serverConfig?.status ?? "draft",
@@ -599,6 +820,8 @@ function ScopedBotConfigProvider({
       verifying,
       resetting,
       activating,
+      testingSourceId,
+      syncingSourceId,
       isDirty,
       reload,
       updateField,
@@ -606,6 +829,11 @@ function ScopedBotConfigProvider({
       resetTemplates,
       addSource,
       removeSource,
+      testSource,
+      syncSource,
+      loadGroupingPreset,
+      previewSourceGrouping,
+      applySourceGrouping,
       testTelegramConnection,
       saveConfig,
       resetDefaults,
@@ -622,6 +850,8 @@ function ScopedBotConfigProvider({
       verifying,
       resetting,
       activating,
+      testingSourceId,
+      syncingSourceId,
       isDirty,
       reload,
       updateField,
@@ -629,6 +859,11 @@ function ScopedBotConfigProvider({
       resetTemplates,
       addSource,
       removeSource,
+      testSource,
+      syncSource,
+      loadGroupingPreset,
+      previewSourceGrouping,
+      applySourceGrouping,
       testTelegramConnection,
       saveConfig,
       resetDefaults,

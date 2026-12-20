@@ -2,7 +2,7 @@
 
 Admin Web uses Next.js App Router, TypeScript, and the official shadcn/ui [Dashboard 01](https://ui.shadcn.com/blocks/dashboard), [Sidebar 07](https://ui.shadcn.com/blocks/sidebar#sidebar-07), and [Login 03](https://ui.shadcn.com/blocks/login#login-03) blocks. It is evolving into the multi-tenant management portal where merchants set up and run Telegram bots from A to Z (bot connection, supplier API sources, shop branding/content, and catalog management), with **SUPER MAX STORE** as Tenant #1 / Bot #1.
 
-Today, the bilingual (EN/VI) Categories and Products pages read and write the backend catalog, including search, URL query sync, drag-and-drop and inline ordering, bulk actions, and an offline Telegram-style emoji picker. The Bot Config section (`Bot & Source` and `Shop & Content`) currently runs as a frontend preview persisted in `localStorage` until backend multi-tenant persistence is wired in Milestones 1–2. The overview uses one labeled sample order dataset for its cards, daily revenue chart, and order table.
+The bilingual (EN/VI) Categories and Products pages read and write the backend catalog, including search, URL query sync, drag-and-drop and inline ordering, bulk actions, and an offline Telegram-style emoji picker. Bot Config saves shop settings and supplier connections through the Admin API. Under [Bot menu](../../docs/menu-builder.md), edit and preview a bot's welcome, keyboards and commands, save a draft, then publish or restore the previous version. Run `npm run test:e2e:menu` to check the editor with a temporary SQLite database. The overview uses one labeled sample order dataset for its cards, daily revenue chart, and order table.
 
 ## Local setup
 

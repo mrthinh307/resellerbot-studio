@@ -1,4 +1,4 @@
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -26,6 +26,23 @@ class UserRepository:
             user = await session.get(UserPreference, (self._bot_id, telegram_user_id))
             return user.language if user else None
 
+    async def get_menu_version(self, telegram_user_id: int) -> int | None:
+        async with self._session_factory() as session:
+            user = await session.get(UserPreference, (self._bot_id, telegram_user_id))
+            return user.last_menu_version if user else None
+
+    async def set_menu_version(self, telegram_user_id: int, version: int) -> None:
+        async with self._session_factory.begin() as session:
+            await session.execute(
+                update(UserPreference)
+                .where(
+                    UserPreference.bot_id == self._bot_id,
+                    UserPreference.telegram_user_id == telegram_user_id,
+                    UserPreference.last_menu_version.is_distinct_from(version),
+                )
+                .values(last_menu_version=version)
+            )
+
     async def set_language(self, telegram_user_id: int, language: str) -> None:
         if language not in SUPPORTED_LANGUAGES:
             raise ValueError(f"Unsupported language: {language}")
@@ -39,7 +56,11 @@ class UserRepository:
             await session.execute(
                 statement.on_conflict_do_update(
                     index_elements=[UserPreference.bot_id, UserPreference.telegram_user_id],
-                    set_={"language": language, "updated_at": func.current_timestamp()},
+                    set_={
+                        "language": language,
+                        "last_menu_version": None,
+                        "updated_at": func.current_timestamp(),
+                    },
                     where=UserPreference.language != language,
                 )
             )

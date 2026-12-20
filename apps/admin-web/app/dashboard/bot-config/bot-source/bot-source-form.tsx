@@ -9,10 +9,13 @@ import {
   CircleHelpIcon,
   EyeIcon,
   EyeOffIcon,
+  FolderTreeIcon,
   KeyRoundIcon,
   Link2Icon,
+  Loader2Icon,
   MegaphoneIcon,
   PackageCheckIcon,
+  PlugZapIcon,
   RadioIcon,
   RefreshCwIcon,
   ShieldAlertIcon,
@@ -53,7 +56,11 @@ import { Separator } from "@/components/ui/separator"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import type { SupplierSourceItem, SupplierSourceStatus } from "@/lib/admin-api"
+import type {
+  SupplierProviderType,
+  SupplierSourceItem,
+  SupplierSourceStatus,
+} from "@/lib/admin-api"
 import { localeTag, type MessageKey } from "@/lib/i18n/locale"
 import { cn } from "@/lib/utils"
 
@@ -62,6 +69,7 @@ import {
   type BaseCurrencyMode,
   useBotConfig,
 } from "../bot-config-store"
+import { CategoryGroupingSheet } from "./category-grouping-sheet"
 import { ConnectSourceSheet } from "./connect-source-sheet"
 
 type ToggleOptionKey =
@@ -152,6 +160,13 @@ const SOURCE_STATUS_META: Record<
   error: { dotClass: "bg-destructive", labelKey: "botSource.statusError" },
 }
 
+const PROVIDER_LABEL_KEYS: Record<SupplierProviderType, MessageKey> = {
+  auto: "botSource.providerAuto",
+  canboso_v2: "botSource.providerCanboso",
+  internal_source_v1: "botSource.providerInternalSource",
+  generic_rest: "botSource.providerGeneric",
+}
+
 function HelpTooltip({ text, label }: { text: string; label: string }) {
   return (
     <Tooltip>
@@ -185,15 +200,22 @@ export function BotSourceForm() {
     loading,
     loadError,
     saving,
+    testingSourceId,
+    syncingSourceId,
     reload,
     updateField,
     addSource,
     removeSource,
+    testSource,
+    syncSource,
     saveConfig,
   } = useBotConfig()
   const [showToken, setShowToken] = useState(false)
   const [connectOpen, setConnectOpen] = useState(false)
+  const [groupingSourceId, setGroupingSourceId] = useState<number | null>(null)
+  const [groupingOpenTick, setGroupingOpenTick] = useState(0)
   const [sourceToDisconnect, setSourceToDisconnect] = useState<SupplierSourceItem | null>(null)
+  const groupingSource = sources.find((src) => src.id === groupingSourceId) ?? null
 
   if (botId === null) {
     return null
@@ -379,7 +401,28 @@ export function BotSourceForm() {
           </CardAction>
         </CardHeader>
 
-        <CardContent>
+        <CardContent className="flex flex-col gap-4">
+          <div className="flex items-center justify-between gap-4 rounded-lg border px-4 py-3.5">
+            <div className="flex items-start gap-3">
+              <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border bg-muted/50 text-muted-foreground">
+                <RefreshCwIcon className="size-4" />
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <Label htmlFor="opt-auto-sync-catalog" className="cursor-pointer leading-snug">
+                  {t("botSource.option.autoSyncTitle")}
+                </Label>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {t("botSource.option.autoSyncDescription")}
+                </p>
+              </div>
+            </div>
+            <Switch
+              id="opt-auto-sync-catalog"
+              checked={state.autoSyncCatalog}
+              onCheckedChange={(checked) => updateField("autoSyncCatalog", checked)}
+            />
+          </div>
+
           {sources.length === 0 ? (
             <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
               {t("botSource.noSources")}
@@ -389,13 +432,16 @@ export function BotSourceForm() {
               {sources.map((source) => {
                 const statusMeta = SOURCE_STATUS_META[source.status] ?? SOURCE_STATUS_META.connected
                 const providerLabel = t(
-                  source.provider_type === "canboso_v2"
-                    ? "botSource.providerCanboso"
-                    : "botSource.providerGeneric",
+                  PROVIDER_LABEL_KEYS[source.provider_type] ?? "botSource.providerGeneric",
                 )
                 const syncedLabel = source.last_synced_at
                   ? new Date(source.last_synced_at).toLocaleString(localeTag(locale))
                   : t("botSource.neverSynced")
+                const supportsLiveSync = source.provider_type !== "generic_rest"
+                const groupingRulesCount = source.category_rules?.rules.length ?? 0
+                const isTesting = testingSourceId === source.id
+                const isSyncing = syncingSourceId === source.id
+                const isSourceBusy = isTesting || isSyncing
 
                 return (
                   <div
@@ -413,6 +459,11 @@ export function BotSourceForm() {
                           {t(statusMeta.labelKey)}
                         </Badge>
                         <Badge variant="secondary">{providerLabel}</Badge>
+                        {groupingRulesCount > 0 ? (
+                          <Badge variant="outline">
+                            {t("botSource.groupingRulesCount", { count: groupingRulesCount })}
+                          </Badge>
+                        ) : null}
                       </div>
                       <p className="truncate text-xs text-muted-foreground">{source.api_url}</p>
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -435,35 +486,83 @@ export function BotSourceForm() {
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <span tabIndex={0} className="inline-flex">
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                disabled
-                                aria-label={`${t("botSource.sync")} — ${t("botSource.syncMilestone4Note")}`}
-                              >
-                                <RefreshCwIcon />
-                                {t("botSource.sync")}
-                              </Button>
-                            </span>
-                          }
-                        />
-                        <TooltipContent>{t("botSource.syncMilestone4Note")}</TooltipContent>
-                      </Tooltip>
+                    <div className="flex flex-wrap shrink-0 items-center gap-2">
+                      {supportsLiveSync ? (
+                        <>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={isSourceBusy}
+                            onClick={() => void testSource(source.id)}
+                          >
+                            {isTesting ? (
+                              <Loader2Icon className="animate-spin" aria-hidden="true" />
+                            ) : (
+                              <PlugZapIcon aria-hidden="true" />
+                            )}
+                            {isTesting ? t("botSource.testing") : t("botSource.testConnection")}
+                          </Button>
+
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={isSourceBusy}
+                            onClick={() => void syncSource(source.id)}
+                          >
+                            <RefreshCwIcon
+                              className={cn(isSyncing && "animate-spin")}
+                              aria-hidden="true"
+                            />
+                            {isSyncing ? t("botSource.syncing") : t("botSource.sync")}
+                          </Button>
+
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={isSourceBusy}
+                            onClick={() => {
+                              setGroupingSourceId(source.id)
+                              setGroupingOpenTick((tick) => tick + 1)
+                            }}
+                          >
+                            <FolderTreeIcon aria-hidden="true" />
+                            {t("botSource.categoryGrouping")}
+                          </Button>
+                        </>
+                      ) : (
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <span tabIndex={0} className="inline-flex">
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  disabled
+                                  aria-label={`${t("botSource.sync")} — ${t("botSource.syncUnsupportedNote")}`}
+                                >
+                                  <RefreshCwIcon aria-hidden="true" />
+                                  {t("botSource.sync")}
+                                </Button>
+                              </span>
+                            }
+                          />
+                          <TooltipContent>{t("botSource.syncUnsupportedNote")}</TooltipContent>
+                        </Tooltip>
+                      )}
 
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
+                        disabled={isSourceBusy}
                         className="border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive"
                         onClick={() => setSourceToDisconnect(source)}
                       >
-                        <Trash2Icon />
+                        <Trash2Icon aria-hidden="true" />
                         {t("botSource.disconnect")}
                       </Button>
                     </div>
@@ -651,6 +750,13 @@ export function BotSourceForm() {
         open={connectOpen}
         onClose={() => setConnectOpen(false)}
         onAdd={addSource}
+      />
+
+      <CategoryGroupingSheet
+        key={groupingSource ? `${groupingSource.id}:${groupingOpenTick}` : "closed"}
+        open={groupingSource !== null}
+        source={groupingSource}
+        onClose={() => setGroupingSourceId(null)}
       />
 
       <AlertDialog

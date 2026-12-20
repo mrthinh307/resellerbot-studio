@@ -1,16 +1,23 @@
 import base64
 import binascii
 import hashlib
+import logging
 import re
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import Protocol
 from urllib.parse import urlsplit
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from telebot_studio.db.models import BotInstance, BotSetting
+from telebot_studio.db.models import BotInstance, BotMenu, BotSetting, CatalogCategory
+from telebot_studio.menu.actions import action_allowed
+from telebot_studio.menu.schemas import MenuButton, MenuConfig
+
+logger = logging.getLogger(__name__)
 
 _TELEGRAM_HANDLE_RE = re.compile(r"^[A-Za-z0-9_]{3,64}$")
 _CHANNEL_USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,63}$")
@@ -77,7 +84,52 @@ class BotContext:
     require_channel_join: bool = False
     show_api_key_button: bool = True
     base_currency: str = "locale_default"
+    catalog_category_rows: int = 4
+    catalog_category_columns: int = 2
     completion_templates: dict[str, dict[str, str]] = field(default_factory=dict)
+    menu: MenuConfig | None = None
+    menu_version: int = 0
+    visible_menu_categories: frozenset[int] = frozenset()
+
+    @cached_property
+    def effective_menu(self) -> MenuConfig:
+        # Templates use the localized labels that depend on BotContext.
+        from telebot_studio.menu.templates import menu_template
+
+        return self.menu or menu_template("full_store" if self.menu_version == 0 else "blank")
+
+    def allows_action(self, action_type: str) -> bool:
+        return action_allowed(
+            action_type,
+            store_enabled=self.has_module("store"),
+            show_api=self.show_api_key_button,
+            channel_url=self.channel_url,
+            legacy=self.menu_version == 0,
+        )
+
+    def menu_rows(self, *, inline: bool) -> list[list[MenuButton]]:
+        menu = self.effective_menu
+        keyboard = menu.inline_menu if inline else menu.quick_menu
+        if not keyboard.enabled:
+            return []
+        rows = []
+        for row in keyboard.rows:
+            buttons = [
+                button
+                for button in row
+                if button.visible
+                and self.allows_action(button.action.type)
+                and (
+                    button.action.type != "store.category"
+                    or button.action.category_id in self.visible_menu_categories
+                )
+            ]
+            if buttons:
+                rows.append(buttons)
+        return rows
+
+    def command_enabled(self, name: str) -> bool:
+        return any(c.name == name and c.enabled for c in self.effective_menu.commands)
 
     @property
     def display_name(self) -> str:
@@ -216,29 +268,41 @@ class DatabaseBotContextLoader:
 
     async def load_bot_context(self, bot_id: int) -> BotContext | None:
         statement = (
-            select(BotInstance, BotSetting)
+            select(BotInstance, BotSetting, BotMenu.published_config, BotMenu.published_version)
             .outerjoin(BotSetting, BotSetting.bot_id == BotInstance.id)
+            .outerjoin(BotMenu, BotMenu.bot_id == BotInstance.id)
             .where(BotInstance.id == bot_id)
         )
         async with self._sessions() as session:
             row = (await session.execute(statement)).one_or_none()
-        if row is None:
-            return None
-        bot, setting = row
+            if row is None:
+                return None
+            bot, setting, config, version = row
+            menu = None
+            visible_categories = frozenset()
+            if version is not None:
+                try:
+                    menu = MenuConfig.model_validate(config)
+                except ValidationError:
+                    from telebot_studio.menu.templates import menu_template
+
+                    menu = menu_template("blank")
+                    logger.error("Invalid published menu for bot %s", bot_id)
+                    version = max(version, 1)
+                if menu and (ids := menu.category_ids()):
+                    visible_categories = frozenset(
+                        await session.scalars(
+                            select(CatalogCategory.id).where(
+                                CatalogCategory.bot_id == bot_id,
+                                CatalogCategory.id.in_(ids),
+                                CatalogCategory.is_visible,
+                            )
+                        )
+                    )
         enabled_modules = tuple(
             module for module in (bot.enabled_modules or ()) if isinstance(module, str)
         )
-        if setting is None:
-            return BotContext(
-                bot_id=bot.id,
-                tenant_id=bot.tenant_id,
-                name=bot.name,
-                slug=bot.slug,
-                status=bot.status,
-                owner_telegram_id=bot.owner_telegram_id,
-                enabled_modules=enabled_modules,
-            )
-        return BotContext(
+        context = BotContext(
             bot_id=bot.id,
             tenant_id=bot.tenant_id,
             name=bot.name,
@@ -246,6 +310,14 @@ class DatabaseBotContextLoader:
             status=bot.status,
             owner_telegram_id=bot.owner_telegram_id,
             enabled_modules=enabled_modules,
+            menu=menu,
+            menu_version=version or 0,
+            visible_menu_categories=visible_categories,
+        )
+        if setting is None:
+            return context
+        return replace(
+            context,
             shop_name=setting.shop_name,
             tagline=setting.tagline,
             banner_data_url=setting.banner_data_url,
@@ -259,6 +331,8 @@ class DatabaseBotContextLoader:
             require_channel_join=setting.require_channel_join,
             show_api_key_button=setting.show_api_key_button,
             base_currency=setting.base_currency,
+            catalog_category_rows=setting.catalog_category_rows,
+            catalog_category_columns=setting.catalog_category_columns,
             completion_templates=dict(setting.completion_templates or {}),
         )
 

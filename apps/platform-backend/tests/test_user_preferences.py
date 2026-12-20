@@ -57,6 +57,12 @@ class UserRepositoryTests(IsolatedAsyncioTestCase):
         self.assertEqual(await self.users.get_language(812345), "vi")
         self.assertEqual(await bot_two_users.get_language(812345), "en")
 
+        await self.users.set_menu_version(812345, 12)
+        self.assertEqual(await self.users.get_menu_version(812345), 12)
+        self.assertIsNone(await bot_two_users.get_menu_version(812345))
+        await self.users.set_language(812345, "en")
+        self.assertIsNone(await self.users.get_menu_version(812345))
+
     async def test_unsupported_language_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
             await self.users.set_language(812345, "fr")

@@ -23,7 +23,9 @@ For Admin Web, use Node.js 24 and run `npm ci` and `npm run dev` from `apps/admi
 
 Use four-space indentation, `snake_case` for functions and modules, and `PascalCase` for classes. Ruff uses a 100-character line length and checks import order. Run `python -m ruff check .` and `python -m ruff format --check .` before submitting changes.
 
-Place Python tests in `apps/platform-backend/tests/test_*.py` and name test methods `test_*`. Simulate Telegram updates for router tests and verify migrations on temporary SQLite. From the root, run `python -m unittest discover -s apps/platform-backend/tests`.
+Place Python tests in `apps/platform-backend/tests/test_*.py` and name test methods `test_*`. Simulate Telegram updates for router tests and verify migrations on temporary SQLite.
+
+During backend edits, run the affected files from the repository root, e.g. `python apps/platform-backend/tests/run.py -p test_language.py`. Include callers' test files when changing shared code. Before handing off backend changes, run the full SQLite suite once with `python apps/platform-backend/tests/run.py` or as part of `make -f Makefile check`. CI runs the full suite with `--postgres` against its dedicated PostgreSQL service.
 
 Run `npm run lint` and `npm run build` from `apps/admin-web/` for frontend changes.
 

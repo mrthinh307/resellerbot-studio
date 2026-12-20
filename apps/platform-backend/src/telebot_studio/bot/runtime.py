@@ -2,6 +2,7 @@ import asyncio
 import hmac
 import inspect
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -16,15 +17,17 @@ from aiogram.exceptions import (
 )
 from aiogram.utils.token import TokenValidationError
 from cryptography.fernet import InvalidToken
-from sqlalchemy import select
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from telebot_studio.bot.commands import register_chat_menu
 from telebot_studio.bot.context import BannerFileIdCache, DatabaseBotContextLoader
 from telebot_studio.bot.dispatcher import create_dispatcher
 from telebot_studio.db.bot_config import ActiveRuntimeBot, BotConfigRepository
-from telebot_studio.db.models import BotInstance, BotSetting
+from telebot_studio.menu.schemas import MenuConfig
 from telebot_studio.security.secrets import SecretCipher
+from telebot_studio.suppliers.base import SupplierError, SupplierRateLimitError
+from telebot_studio.suppliers.sync import SupplierSyncService
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +63,35 @@ async def _close_bot_session(bot: Bot) -> None:
         logger.warning("Failed to close Telegram bot session cleanly.", exc_info=True)
 
 
+async def sync_published_commands(
+    bot: Bot, target: ActiveRuntimeBot, repo: BotConfigRepository | None
+) -> bool:
+    try:
+        menu = (
+            MenuConfig.model_validate(target.published_config)
+            if target.menu_version is not None
+            else None
+        )
+    except ValidationError:
+        logger.error("Invalid published menu for bot %s.", target.bot_id)
+        return False
+    try:
+        success = await register_chat_menu(
+            bot,
+            menu=menu,
+            menu_version=target.menu_version or 0,
+            show_api_key_button=target.show_api_key_button,
+            store_enabled="store" in target.enabled_modules,
+        )
+    except (Exception, asyncio.CancelledError):
+        if repo is not None:
+            await repo.record_command_sync(target, success=False)
+        raise
+    if repo is None:
+        return success
+    return await repo.record_command_sync(target, success=success)
+
+
 class BotRuntimeManager:
     """Manages shared dispatcher dispatch and cached per-bot Telegram clients."""
 
@@ -72,7 +104,6 @@ class BotRuntimeManager:
         bot_factory: Callable[[str], Bot] = Bot,
         banner_cache: BannerFileIdCache | None = None,
     ) -> None:
-        self._sessions = session_factory
         self._cipher = cipher
         self._config_repo = BotConfigRepository(session_factory)
         self._webhook_base_url = webhook_base_url.rstrip("/") if webhook_base_url else None
@@ -81,6 +112,7 @@ class BotRuntimeManager:
         self._bots: dict[int, tuple[str, Bot]] = {}
         self._bot_ids_by_instance: dict[int, int] = {}
         self._bot_locks: dict[int, asyncio.Lock] = {}
+        self._menu_locks: dict[int, asyncio.Lock] = {}
         self.dispatcher = create_dispatcher(
             session_factory=session_factory,
             context_loader=DatabaseBotContextLoader(session_factory),
@@ -154,26 +186,39 @@ class BotRuntimeManager:
         finally:
             await self.close_bot(bot_id)
 
+    async def sync_menu_commands(self, bot_id: int, *, tenant_id: int | None = None) -> bool:
+        async with self._menu_locks.setdefault(bot_id, asyncio.Lock()):
+            target = await self._config_repo.get_runtime_bot(
+                bot_id, tenant_id=tenant_id, for_sync=True
+            )
+            if target is None or target.status != "active" or not target.bot_token_encrypted:
+                return False
+            bot = await self.get_bot_client(bot_id, target.bot_token_encrypted)
+            return await sync_published_commands(bot, target, self._config_repo)
+
+    async def reconcile_menu_commands_once(self) -> None:
+        for bot_id, tenant_id in await self._config_repo.list_pending_command_bots():
+            try:
+                await self.sync_menu_commands(bot_id, tenant_id=tenant_id)
+            except Exception as error:
+                logger.warning("Command sync failed for bot %s (%s).", bot_id, type(error).__name__)
+
+    async def run_menu_reconciliation(self) -> None:
+        while True:
+            try:
+                await self.reconcile_menu_commands_once()
+            except Exception as error:
+                logger.warning("Could not check pending menu commands (%s).", type(error).__name__)
+            await asyncio.sleep(30)
+
     async def sync_bot_runtime(
         self, bot_id: int, *, tenant_id: int | None = None
     ) -> RuntimeSyncResult | None:
-        stmt = (
-            select(BotInstance, BotSetting)
-            .outerjoin(BotSetting, BotSetting.bot_id == BotInstance.id)
-            .where(BotInstance.id == bot_id)
-        )
-        if tenant_id is not None:
-            stmt = stmt.where(BotInstance.tenant_id == tenant_id)
-
-        async with self._sessions() as session:
-            row = (await session.execute(stmt)).first()
-            if row is None:
-                return None
-            bot_record, setting = row
-            status = bot_record.status
-            bot_token_encrypted = bot_record.bot_token_encrypted
-            show_api = True if setting is None else bool(setting.show_api_key_button)
-            modules = tuple(str(module) for module in (bot_record.enabled_modules or ()))
+        target = await self._config_repo.get_runtime_bot(bot_id, tenant_id=tenant_id, for_sync=True)
+        if target is None:
+            return None
+        status = target.status
+        bot_token_encrypted = target.bot_token_encrypted
 
         if not bot_token_encrypted:
             await self.close_bot(bot_id)
@@ -187,11 +232,6 @@ class BotRuntimeManager:
 
         bot = await self.get_bot_client(bot_id, bot_token_encrypted)
         if status == "active":
-            await register_chat_menu(
-                bot,
-                show_api_key_button=show_api,
-                store_enabled="store" in modules,
-            )
             webhook_configured = False
             if self._webhook_base_url:
                 webhook_secret = await self._config_repo.ensure_webhook_secret(
@@ -206,7 +246,7 @@ class BotRuntimeManager:
             return RuntimeSyncResult(
                 bot_id=bot_id,
                 status=status,
-                commands_synced=True,
+                commands_synced=await self.sync_menu_commands(bot_id, tenant_id=target.tenant_id),
                 webhook_configured=webhook_configured,
                 webhook_deleted=False,
             )
@@ -258,6 +298,8 @@ class MultiPollingRunner:
         *,
         bot_id: int | None = None,
         reconcile_interval: float = 15.0,
+        supplier_sync_interval: float = 300.0,
+        supplier_sync_service: SupplierSyncService | None = None,
         bot_factory: Callable[[str], Bot] = Bot,
         runtime_manager: BotRuntimeManager | None = None,
         poll_timeout: int = 30,
@@ -268,6 +310,9 @@ class MultiPollingRunner:
         self._config_repo = BotConfigRepository(session_factory)
         self._target_bot_id = bot_id
         self._reconcile_interval = reconcile_interval
+        self._supplier_sync_interval = supplier_sync_interval
+        self._supplier_sync = supplier_sync_service or SupplierSyncService(session_factory, cipher)
+        self._source_cooldown_until: dict[int, float] = {}
         self._poll_timeout = poll_timeout
         self._workers: dict[int, _ManagedBotWorker] = {}
         self._invalid_token_by_bot: dict[int, str] = {}
@@ -317,7 +362,7 @@ class MultiPollingRunner:
                 "Stopping polling for bot %s (%s): invalid token (%s).",
                 bot_id,
                 active_bot.slug,
-                exc,
+                type(exc).__name__,
             )
             self._invalid_token_by_bot[bot_id] = active_bot.bot_token_encrypted
             return
@@ -325,7 +370,6 @@ class MultiPollingRunner:
         offset: int | None = None
         network_attempt = 0
         initialized = False
-        store_enabled = "store" in active_bot.enabled_modules
 
         try:
             while True:
@@ -333,11 +377,18 @@ class MultiPollingRunner:
                     if not initialized:
                         await bot.delete_webhook(drop_pending_updates=False)
                         profile = await bot.me()
-                        await register_chat_menu(
-                            bot,
-                            show_api_key_button=active_bot.show_api_key_button,
-                            store_enabled=store_enabled,
-                        )
+                        try:
+                            await self._runtime.sync_menu_commands(
+                                bot_id, tenant_id=active_bot.tenant_id
+                            )
+                        except (TelegramUnauthorizedError, TokenValidationError, InvalidToken):
+                            raise
+                        except Exception as error:
+                            logger.warning(
+                                "Starting polling with command sync pending for bot %s (%s).",
+                                bot_id,
+                                type(error).__name__,
+                            )
                         logger.info(
                             "Bot %s (%s, @%s) started polling.",
                             bot_id,
@@ -394,7 +445,7 @@ class MultiPollingRunner:
                         "Stopping polling for bot %s (%s): unauthorized or invalid token (%s).",
                         bot_id,
                         active_bot.slug,
-                        exc,
+                        type(exc).__name__,
                     )
                     self._invalid_token_by_bot[bot_id] = active_bot.bot_token_encrypted
                     return
@@ -455,21 +506,20 @@ class MultiPollingRunner:
             store_enabled = "store" in active_bot.enabled_modules
             worker = self._workers.get(bot_id)
             if worker is not None:
-                if (worker.show_api_key_button, worker.store_enabled) != (
+                if active_bot.commands_pending or (
+                    worker.show_api_key_button,
+                    worker.store_enabled,
+                ) != (
                     active_bot.show_api_key_button,
                     store_enabled,
                 ):
                     try:
-                        bot = await self._runtime.get_bot_client(
-                            bot_id, active_bot.bot_token_encrypted
+                        synced = await self._runtime.sync_menu_commands(
+                            bot_id, tenant_id=active_bot.tenant_id
                         )
-                        await register_chat_menu(
-                            bot,
-                            show_api_key_button=active_bot.show_api_key_button,
-                            store_enabled=store_enabled,
-                        )
-                        worker.show_api_key_button = active_bot.show_api_key_button
-                        worker.store_enabled = store_enabled
+                        if synced:
+                            worker.show_api_key_button = active_bot.show_api_key_button
+                            worker.store_enabled = store_enabled
                     except (
                         InvalidToken,
                         TokenValidationError,
@@ -482,11 +532,11 @@ class MultiPollingRunner:
                         )
                         self._invalid_token_by_bot[bot_id] = active_bot.bot_token_encrypted
                         await self._stop_worker(bot_id)
-                    except TelegramNetworkError as exc:
+                    except Exception as exc:
                         logger.warning(
-                            "Failed to refresh commands for bot %s: %s",
+                            "Failed to refresh commands for bot %s (%s).",
                             bot_id,
-                            exc,
+                            type(exc).__name__,
                         )
                 continue
 
@@ -505,12 +555,57 @@ class MultiPollingRunner:
                 task=task,
             )
 
+    async def sync_suppliers_once(self) -> None:
+        targets = await self._supplier_sync.list_auto_sync_targets(bot_id=self._target_bot_id)
+        now = time.monotonic()
+        for target_bot_id, source_id in targets:
+            cooldown_until = self._source_cooldown_until.get(source_id, 0.0)
+            if now < cooldown_until:
+                continue
+            try:
+                await self._supplier_sync.sync_source(
+                    target_bot_id,
+                    source_id,
+                    notify_restock=True,
+                    bot_runtime=self._runtime,
+                )
+            except SupplierRateLimitError as exc:
+                retry_after = max(1, exc.retry_after or 12)
+                self._source_cooldown_until[source_id] = time.monotonic() + float(retry_after)
+                logger.warning(
+                    "Supplier source %s for bot %s rate limited; cooling down for %ss.",
+                    source_id,
+                    target_bot_id,
+                    retry_after,
+                )
+            except SupplierError as exc:
+                logger.warning(
+                    "Supplier auto-sync failed for bot %s source %s (%s).",
+                    target_bot_id,
+                    source_id,
+                    exc.code,
+                )
+            except Exception:
+                logger.exception(
+                    "Unexpected error during supplier auto-sync for bot %s source %s.",
+                    target_bot_id,
+                    source_id,
+                )
+            else:
+                self._source_cooldown_until.pop(source_id, None)
+
+    async def _supplier_sync_loop(self) -> None:
+        while True:
+            await self.sync_suppliers_once()
+            await asyncio.sleep(self._supplier_sync_interval)
+
     async def stop(self) -> None:
         for bot_id in list(self._workers):
             await self._stop_worker(bot_id)
         await self._runtime.close()
 
     async def run_forever(self) -> None:
+        sync_task: asyncio.Task[None] | None = None
         try:
             await self.reconcile_once()
             if not self._workers:
@@ -522,8 +617,21 @@ class MultiPollingRunner:
                     "Activate a bot in the Admin Portal or pass --legacy-env to poll from .env.",
                     scope,
                 )
+            if self._supplier_sync_interval > 0:
+                sync_task = asyncio.create_task(
+                    self._supplier_sync_loop(), name="telebot-supplier-sync"
+                )
             while True:
                 await asyncio.sleep(self._reconcile_interval)
                 await self.reconcile_once()
         finally:
+            if sync_task is not None:
+                if not sync_task.done():
+                    sync_task.cancel()
+                try:
+                    await sync_task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    logger.exception("Supplier sync loop exited with error")
             await self.stop()

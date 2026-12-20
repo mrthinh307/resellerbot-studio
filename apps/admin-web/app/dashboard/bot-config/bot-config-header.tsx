@@ -1,6 +1,7 @@
 "use client"
 
 import Link from "next/link"
+import { usePathname } from "next/navigation"
 import { BotIcon, RotateCcwIcon, SaveIcon, WifiIcon } from "lucide-react"
 
 import { AdminNotice } from "@/components/admin-notice"
@@ -20,7 +21,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Separator } from "@/components/ui/separator"
-import { botsPath } from "@/lib/admin-navigation"
+import { botsPath, menuPath } from "@/lib/admin-navigation"
 
 import { useBotConfig } from "./bot-config-store"
 
@@ -58,6 +59,8 @@ export function BotConfigHeader() {
     saveConfig,
     resetDefaults,
   } = useBotConfig()
+
+  if (usePathname() === menuPath) return null
 
   const actionsDisabled = loading || saving || verifying || resetting || botId === null
   const telegramStatus = TELEGRAM_STATUS_META[telegramVerification]

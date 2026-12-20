@@ -6,9 +6,10 @@ from unittest.mock import patch
 
 import httpx
 from aiogram import Bot
-from aiogram.exceptions import TelegramNetworkError, TelegramUnauthorizedError
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError, TelegramUnauthorizedError
 from aiogram.methods import (
     AnswerCallbackQuery,
+    DeleteMyCommands,
     DeleteWebhook,
     GetMe,
     GetUpdates,
@@ -28,11 +29,13 @@ from telebot_studio import __main__ as cli_main
 from telebot_studio import config as app_config
 from telebot_studio.admin_api.app import TelegramBotIdentity, create_app
 from telebot_studio.admin_api.settings import AdminSettings
-from telebot_studio.bot.runtime import MultiPollingRunner
+from telebot_studio.bot.runtime import BotRuntimeManager, MultiPollingRunner
 from telebot_studio.db.bot_config import BotConfigRepository
 from telebot_studio.db.engine import database_engine
 from telebot_studio.db.migrations import upgrade_database
+from telebot_studio.db.models import BotInstance, BotMenu
 from telebot_studio.db.user_preferences import UserRepository
+from telebot_studio.menu.templates import menu_template
 from telebot_studio.security import generate_encryption_key
 from telebot_studio.security.secrets import SecretCipher
 
@@ -80,7 +83,14 @@ class _FakeBot(Bot):
             return []
         if isinstance(
             method,
-            (SetWebhook, DeleteWebhook, SetMyCommands, SetChatMenuButton, AnswerCallbackQuery),
+            (
+                SetWebhook,
+                DeleteWebhook,
+                SetMyCommands,
+                DeleteMyCommands,
+                SetChatMenuButton,
+                AnswerCallbackQuery,
+            ),
         ):
             return True
         return None
@@ -403,6 +413,11 @@ class WebhookAndMultiBotRuntimeTests(IsolatedAsyncioTestCase):
             # Seed isolated user languages + isolated catalogs for Bot #1 and Bot #2
             async with database_engine(self.database_url) as engine:
                 sessions = async_sessionmaker(engine)
+                # Bot #2 starts blank. Publish a store menu for these catalog checks.
+                async with sessions.begin() as session:
+                    menu = await session.get(BotMenu, 2)
+                    menu.published_config = menu_template("full_store").model_dump()
+                    menu.published_version += 1
                 await UserRepository(sessions, bot_id=1).set_language(9001, "en")
                 await UserRepository(sessions, bot_id=2).set_language(9001, "vi")
 
@@ -613,14 +628,12 @@ class WebhookAndMultiBotRuntimeTests(IsolatedAsyncioTestCase):
                     "webhook_deleted": False,
                 },
             )
-            # show_api_key_button=False on Bot #2 hides /api from registered commands
-            cmd_calls = [
-                c for c in self.created_bots[TOKEN_BOT_2][-1].calls if isinstance(c, SetMyCommands)
-            ]
-            self.assertTrue(cmd_calls)
-            registered_cmds = {cmd.command for cmd in cmd_calls[-1].commands}
-            self.assertNotIn("api", registered_cmds)
-            self.assertIn("products", registered_cmds)
+            # A newly created bot has no published commands in any language.
+            self.assertFalse(any(isinstance(c, SetMyCommands) for c in bot2_calls))
+            self.assertEqual(
+                {c.language_code for c in bot2_calls if isinstance(c, DeleteMyCommands)},
+                {None, "vi", "en"},
+            )
 
             # Cross-tenant isolation: Owner B cannot sync Bot #1 (belongs to Tenant 1)
             owner_b_client = httpx.AsyncClient(
@@ -657,12 +670,12 @@ class WebhookAndMultiBotRuntimeTests(IsolatedAsyncioTestCase):
 
             # Telegram error mappings on runtime/sync + best-effort resilience on activate
             def raise_unauthorized(_bot: _FakeBot, method: Any) -> Any:
-                if isinstance(method, SetMyCommands):
+                if isinstance(method, DeleteMyCommands):
                     raise TelegramUnauthorizedError(method=method, message="Unauthorized")
                 return None
 
             def raise_network(_bot: _FakeBot, method: Any) -> Any:
-                if isinstance(method, SetMyCommands):
+                if isinstance(method, DeleteMyCommands):
                     raise TelegramNetworkError(method=method, message="Timeout")
                 return None
 
@@ -683,6 +696,161 @@ class WebhookAndMultiBotRuntimeTests(IsolatedAsyncioTestCase):
             )
             self.assertEqual(sync_unauth_err.status_code, 400)
             self.assertEqual(sync_unauth_err.json(), {"detail": "invalid_bot_token"})
+
+    async def test_menu_sync_retries_partial_failure_without_touching_webhooks(self) -> None:
+        app = self._build_app(webhook_base_url="https://hooks.example.test")
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN) as client,
+            database_engine(self.database_url) as engine,
+        ):
+            await self._setup_two_active_bots(client)
+            runtime = app.state.bot_runtime
+            sessions = async_sessionmaker(engine)
+            bot1, bot2 = (self.created_bots[token][-1] for token in (TOKEN_BOT_1, TOKEN_BOT_2))
+            bot1.calls.clear()
+            bot2.calls.clear()
+            async with sessions.begin() as session:
+                menu = await session.get(BotMenu, 2)
+                self.assertEqual(menu.commands_synced_version, 1)
+                menu.published_config = menu_template("full_store").model_dump()
+                menu.published_version = 2
+
+            self.assertFalse(await runtime.sync_menu_commands(2, tenant_id=1))
+            self.assertFalse(bot2.calls)
+
+            def fail_second_language(_bot: _FakeBot, method: Any) -> Any:
+                if isinstance(method, SetMyCommands) and method.language_code == "vi":
+                    raise TelegramNetworkError(method=method, message="offline")
+                return None
+
+            self.bot_behaviors[TOKEN_BOT_2] = fail_second_language
+            await runtime.reconcile_menu_commands_once()
+            async with sessions() as session:
+                self.assertNotEqual((await session.get(BotMenu, 2)).commands_synced_version, 2)
+            self.assertEqual([c.language_code for c in bot2.calls], [None, "vi"])
+            bot2.calls.clear()
+            self.bot_behaviors.clear()
+            await runtime.reconcile_menu_commands_once()
+            await runtime.reconcile_menu_commands_once()
+            async with sessions() as session:
+                self.assertEqual((await session.get(BotMenu, 2)).commands_synced_version, 2)
+            self.assertFalse(bot1.calls)
+            self.assertEqual(len(bot2.calls), 4)
+            self.assertIsInstance(bot2.calls[-1], SetChatMenuButton)
+            self.assertEqual([c.language_code for c in bot2.calls[:-1]], [None, "vi", "en"])
+            for call in bot2.calls[:-1]:
+                names = {command.command for command in call.commands}
+                self.assertIn("products", names)
+                self.assertNotIn("api", names)
+
+            # Reset restores the API command even though the menu version is unchanged.
+            await app.state.bot_config.reset_bot_settings(2)
+            async with sessions() as session:
+                self.assertIsNone((await session.get(BotMenu, 2)).commands_synced_version)
+            await runtime.reconcile_menu_commands_once()
+            self.assertIn("api", {command.command for command in bot2.calls[-2].commands})
+
+    async def test_legacy_env_refreshes_changed_menu_and_only_certifies_verified_bot(self) -> None:
+        async with database_engine(self.database_url) as engine:
+            await upgrade_database(engine)
+            sessions = async_sessionmaker(engine)
+            repo = BotConfigRepository(sessions)
+            async with sessions.begin() as session:
+                target = await session.get(BotInstance, 1)
+                target.status = "active"
+                target.bot_token_encrypted = self.cipher.encrypt(TOKEN_BOT_1)
+                target.telegram_bot_id = 111111
+
+            async with _FakeBot(TOKEN_BOT_1) as bot:
+                signature = await cli_main._refresh_legacy_menu(bot, repo)
+                self.assertIsInstance(bot.calls[0], SetMyCommands)
+                bot.calls.clear()
+                await cli_main._refresh_legacy_menu(bot, repo, signature)
+                self.assertFalse(bot.calls)
+                async with sessions.begin() as session:
+                    menu = await session.get(BotMenu, 1)
+                    self.assertEqual(menu.commands_synced_version, 0)
+                    menu.published_config = menu_template("blank").model_dump()
+                    menu.published_version = 1
+                await cli_main._refresh_legacy_menu(bot, repo, signature)
+                self.assertIsInstance(bot.calls[0], DeleteMyCommands)
+                async with sessions.begin() as session:
+                    menu = await session.get(BotMenu, 1)
+                    self.assertEqual(menu.commands_synced_version, 1)
+                    menu.commands_synced_version = None
+            async with _FakeBot(TOKEN_BOT_2) as other_bot:
+                await cli_main._refresh_legacy_menu(other_bot, repo)
+                self.assertFalse(other_bot.calls)
+                async with sessions() as session:
+                    self.assertIsNone((await session.get(BotMenu, 1)).commands_synced_version)
+
+    async def test_stale_telegram_write_leaves_latest_menu_pending_for_reconciliation(self) -> None:
+        async with database_engine(self.database_url) as engine:
+            await upgrade_database(engine)
+            sessions = async_sessionmaker(engine)
+            async with sessions.begin() as session:
+                target = await session.get(BotInstance, 1)
+                target.status = "active"
+                target.bot_token_encrypted = self.cipher.encrypt(TOKEN_BOT_1)
+
+            class PublishDuringSync(_FakeBot):
+                async def __call__(self, method: Any, request_timeout: int | None = None) -> Any:
+                    if isinstance(method, SetMyCommands) and method.language_code == "vi":
+                        async with sessions.begin() as session:
+                            menu = await session.get(BotMenu, 1)
+                            menu.published_config = menu_template("blank").model_dump()
+                            menu.published_version = 1
+                            # A different process has already sent the newer commands.
+                            menu.commands_synced_version = 1
+                    return await super().__call__(method, request_timeout)
+
+            bot = PublishDuringSync(TOKEN_BOT_1)
+            runtime = BotRuntimeManager(sessions, self.cipher, bot_factory=lambda token: bot)
+            self.addAsyncCleanup(runtime.close)
+            self.assertFalse(await runtime.sync_menu_commands(1))
+            async with sessions() as session:
+                self.assertIsNone((await session.get(BotMenu, 1)).commands_synced_version)
+            await runtime.reconcile_menu_commands_once()
+            self.assertEqual(bot.calls[-1].menu_button.type, "default")
+            async with sessions.begin() as session:
+                self.assertEqual((await session.get(BotMenu, 1)).commands_synced_version, 1)
+                target = await session.get(BotInstance, 1)
+                target.status = "paused"
+            bot.calls.clear()
+            self.assertFalse(await runtime.sync_menu_commands(1))
+            self.assertFalse(bot.calls)
+
+    async def test_command_failure_at_start_keeps_polling_and_retries(self) -> None:
+        async with database_engine(self.database_url) as engine:
+            await upgrade_database(engine)
+            sessions = async_sessionmaker(engine)
+            async with sessions.begin() as session:
+                bot = await session.get(BotInstance, 1)
+                bot.status = "active"
+                bot.bot_token_encrypted = self.cipher.encrypt(TOKEN_BOT_1)
+            polling = asyncio.Event()
+
+            class FailFirstRegistration(_FakeBot):
+                async def __call__(self, method: Any, request_timeout: int | None = None):
+                    if isinstance(method, SetMyCommands) and not polling.is_set():
+                        raise TelegramBadRequest(method=method, message="Commands unavailable")
+                    if isinstance(method, GetUpdates):
+                        polling.set()
+                        await asyncio.Event().wait()
+                    return await super().__call__(method, request_timeout)
+
+            runner = MultiPollingRunner(sessions, self.cipher, bot_factory=FailFirstRegistration)
+            try:
+                await runner.reconcile_once()
+                await asyncio.wait_for(polling.wait(), timeout=5)
+                async with sessions() as session:
+                    self.assertIsNone((await session.get(BotMenu, 1)).commands_synced_version)
+                await runner.reconcile_once()
+                async with sessions() as session:
+                    self.assertEqual((await session.get(BotMenu, 1)).commands_synced_version, 0)
+            finally:
+                await runner.stop()
 
     async def test_multi_polling_runner_reconciliation_and_isolation(self) -> None:
         async with database_engine(self.database_url) as engine:
@@ -782,6 +950,24 @@ class WebhookAndMultiBotRuntimeTests(IsolatedAsyncioTestCase):
                 ]
                 self.assertTrue(bot1_replies)
                 self.assertIn("Flagship Poll", bot1_replies[0].text)
+
+                # A publish changes the commands without restarting an active worker.
+                async with sessions.begin() as session:
+                    menu = await session.get(BotMenu, 1)
+                    self.assertEqual(menu.commands_synced_version, 0)
+                    menu.published_config = menu_template("blank").model_dump()
+                    menu.published_version = 1
+                await runner.reconcile_once()
+                await runner.reconcile_once()
+                self.assertEqual(len(self.created_bots[TOKEN_BOT_1]), 1)
+                deleted = [
+                    c.language_code
+                    for c in self.created_bots[TOKEN_BOT_1][-1].calls
+                    if isinstance(c, DeleteMyCommands)
+                ]
+                self.assertEqual(deleted, [None, "vi", "en"])
+                async with sessions() as session:
+                    self.assertEqual((await session.get(BotMenu, 1)).commands_synced_version, 1)
 
                 # Activate Bot #2 -> reconcile_once starts Bot #2
                 async with engine.begin() as conn:

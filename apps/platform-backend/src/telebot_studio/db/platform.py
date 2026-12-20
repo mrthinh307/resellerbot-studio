@@ -8,12 +8,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from telebot_studio.db.models import (
     BotInstance,
+    BotMenu,
     BotSetting,
     CatalogCategory,
     CatalogProduct,
     PlatformUser,
     Tenant,
 )
+from telebot_studio.menu.templates import menu_template
 
 
 class TenantCreateStatus(StrEnum):
@@ -455,6 +457,12 @@ class PlatformRepository:
                 session.add(bot)
                 await session.flush()
                 session.add(
+                    BotMenu(
+                        bot_id=bot.id,
+                        published_config=menu_template("blank").model_dump(exclude_none=True),
+                    )
+                )
+                session.add(
                     BotSetting(
                         bot_id=bot.id,
                         shop_name=clean_name,
@@ -498,6 +506,12 @@ class PlatformRepository:
             result = await session.execute(update(BotInstance).where(*filters).values(**values))
             if result.rowcount == 0:
                 return None
+            if update_token:
+                await session.execute(
+                    update(BotMenu)
+                    .where(BotMenu.bot_id == bot_id)
+                    .values(commands_synced_version=None)
+                )
         return await self.get_bot_with_counts(bot_id, tenant_id=tenant_id)
 
     async def save_bot_verification(
@@ -548,6 +562,12 @@ class PlatformRepository:
                     if await session.scalar(select(BotInstance.id).where(*filters)) is None:
                         return BotVerificationStatus.NOT_FOUND, None
                     return BotVerificationStatus.TOKEN_CHANGED, None
+                if bot_token_encrypted is not None:
+                    await session.execute(
+                        update(BotMenu)
+                        .where(BotMenu.bot_id == bot_id)
+                        .values(commands_synced_version=None)
+                    )
         except IntegrityError:
             return BotVerificationStatus.TELEGRAM_BOT_CONFLICT, None
 

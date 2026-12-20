@@ -94,6 +94,9 @@ export type BotSettingsPayload = {
   markup_percent: number | null
   base_currency: BaseCurrencyMode
   sync_source_notifications: boolean
+  auto_sync_catalog: boolean
+  catalog_category_rows: number
+  catalog_category_columns: number
   require_channel_join: boolean
   restock_notifications: boolean
   broadcast_mirroring: boolean
@@ -102,7 +105,48 @@ export type BotSettingsPayload = {
   completion_templates: Record<ActivationChannel, CompletionTemplatePair>
 }
 
-export type SupplierProviderType = "canboso_v2" | "generic_rest"
+export type SupplierProviderType =
+  | "auto"
+  | "canboso_v2"
+  | "internal_source_v1"
+  | "generic_rest"
+
+export type CategoryGroupingRule = {
+  id: string
+  category_name_vi: string
+  category_name_en: string
+  keywords: string[]
+  product_types: string[]
+}
+
+export type CategoryGroupingConfig = {
+  fallback_category_vi: string
+  fallback_category_en: string
+  rules: CategoryGroupingRule[]
+}
+
+export type GroupingBucketPreview = {
+  category_name_vi: string
+  category_name_en: string
+  matched_count: number
+  is_fallback: boolean
+  sample_products: string[]
+}
+
+export type GroupingPreviewResponse = {
+  total_products: number
+  locked_count: number
+  unmatched_count: number
+  buckets: GroupingBucketPreview[]
+}
+
+export type GroupingApplyResponse = {
+  source: SupplierSourceItem
+  moved_count: number
+  locked_count: number
+  categories_created: number
+  buckets: GroupingBucketPreview[]
+}
 
 export type SupplierSourceStatus = "connected" | "paused" | "error"
 
@@ -117,6 +161,44 @@ export type SupplierSourceItem = {
   balance_vnd: number
   catalog_count: number
   last_synced_at: string | null
+  category_rules: CategoryGroupingConfig | null
+}
+
+export type ProductPricingMode = "manual" | "markup"
+
+export type ProductItem = {
+  id: number
+  category_id: number
+  category_name_en: string
+  category_name_vi: string
+  category_is_visible: boolean
+  name_vi: string
+  name_en: string
+  description_vi: string
+  description_en: string
+  price_vnd: number
+  sort_order: number
+  is_visible: boolean
+  source_id?: number | null
+  source_name?: string | null
+  external_product_id?: string | null
+  external_product_type?: string | null
+  source_price_vnd?: number | null
+  stock_quantity?: number | null
+  pricing_mode?: ProductPricingMode
+  last_synced_at?: string | null
+  category_locked: boolean
+}
+
+export type SupplierSyncResult = {
+  source: SupplierSourceItem
+  created: number
+  updated: number
+  out_of_stock: number
+  total_remote: number
+  balance_vnd: number
+  restock_count: number
+  notifications_sent: number
 }
 
 export type SetupStepKey =
@@ -263,6 +345,12 @@ const DETAIL_MESSAGE_KEYS = new Map<string, MessageKey>([
   ["setup_incomplete", "api.setupIncomplete"],
   ["source_not_found", "api.sourceNotFound"],
   ["invalid_zalo_support", "shopContent.invalidZaloPhone"],
+  ["supplier_auth_failed", "api.supplierAuthFailed"],
+  ["supplier_rate_limited", "api.supplierRateLimited"],
+  ["supplier_unreachable", "api.supplierUnreachable"],
+  ["supplier_provider_unsupported", "api.supplierProviderUnsupported"],
+  ["supplier_autodetect_failed", "api.supplierAutodetectFailed"],
+  ["supplier_error", "api.supplierError"],
 ])
 
 export function adminErrorText(error: unknown, t: Translator): string {
