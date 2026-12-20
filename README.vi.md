@@ -53,6 +53,12 @@ Nếu chưa có `.env`, sao chép `.env.example` thành `.env` ở gốc repo r�
 
 Cài Node.js 24 và làm theo [hướng dẫn Admin Web](apps/admin-web/README.md) để thiết lập đăng nhập Admin Portal và quản lý bot, danh mục.
 
+## Cấu hình menu
+
+Chọn bot rồi mở **Cấu hình Bot → Menu bot**. Chọn mẫu hoặc bắt đầu từ menu trống, chỉnh lời chào VI/EN, bàn phím nhanh, menu nội tuyến và danh sách lệnh. **Lưu nháp** để chỉnh tiếp, **Xuất bản** để áp dụng, hoặc **Khôi phục bản trước** để đưa phiên bản trước vào bản nháp. Bot mới chỉ yêu cầu chọn ngôn ngữ rồi gửi lời chào. Migration `0008` bảo toàn bố cục và điều kiện hiển thị của bot cũ.
+
+Shop quản lý menu độc lập với đồng bộ sản phẩm. Nếu lệnh Telegram đang chờ cập nhật, chọn **Đồng bộ lại lệnh**. Gửi `/start` trong chat riêng để làm mới bàn phím. Xem [hướng dẫn cấu hình](docs/menu-builder.md) và chạy `npm run test:e2e:menu` trong `apps/admin-web/` để kiểm tra trình chỉnh sửa trên dữ liệu tạm.
+
 ## Quản lý danh mục
 
 Điền ID người dùng Telegram dạng số của bạn vào `OWNER_TELEGRAM_ID` trong `.env` rồi khởi động lại bot. Trong chat riêng với bot, gửi `/admin` và chọn **Danh mục**. Danh mục mới mặc định ẩn. Bấm **Công khai** khi đã sẵn sàng hiển thị cho khách. Dùng `/cancel` để hủy biểu mẫu đang nhập. Để trống cấu hình Owner nếu cần tắt quyền quản trị.

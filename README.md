@@ -53,6 +53,12 @@ Copy `.env.example` to `.env` at the repository root if needed, set `DATABASE_UR
 
 Install Node.js 24 and follow the [Admin Web setup](apps/admin-web/README.md) to configure Admin Portal sign-in and manage bots and catalogs.
 
+## Bot menu
+
+Select a bot in **Bot Config → Bot menu**, choose a template or start blank, and edit the Vietnamese and English welcome, quick keyboard, inline menu and command list. **Save draft** stores your work privately. **Publish** activates it. **Restore previous** loads the last version as a draft. New bots start with a language picker and greeting only. Migration `0008` keeps existing layouts and visibility rules.
+
+Supplier sync updates the catalog independently. If Telegram command registration is pending, use **Retry command sync**. Send `/start` in a private chat to refresh the reply keyboard. See the [operator guide](docs/menu-builder.md) for examples and limits. Run `npm run test:e2e:menu` from `apps/admin-web/` to exercise the editor on a temporary database.
+
 ## Catalog administration
 
 Set `OWNER_TELEGRAM_ID` in `.env` to your numeric Telegram user ID and restart the bot. In a private chat, send `/admin` and select **Categories**. A new category starts hidden. Publish it when it is ready to appear in the customer catalog. Use `/cancel` to discard a form in progress. Leaving the owner setting blank disables administration.
