@@ -18,6 +18,7 @@ export const tenantsPath = "/dashboard/tenants"
 export const botConfigPath = "/dashboard/bot-config"
 export const botSourcePath = "/dashboard/bot-config/bot-source"
 export const shopContentPath = "/dashboard/bot-config/shop-content"
+export const menuPath = "/dashboard/bot-config/menu"
 
 export const adminNavigation: Array<{
   href: string
@@ -32,6 +33,7 @@ export const adminNavigation: Array<{
   { href: botConfigPath, titleKey: "nav.botConfig", icon: BotIcon },
   { href: botSourcePath, titleKey: "nav.botSource", icon: BotIcon },
   { href: shopContentPath, titleKey: "nav.shopContent", icon: BotIcon },
+  { href: menuPath, titleKey: "nav.menu", icon: BotIcon },
   { href: tenantsPath, titleKey: "nav.tenants", icon: Building2Icon },
 ]
 
@@ -45,10 +47,10 @@ export function getPageBreadcrumb(pathname: string): {
       titleKey: "nav.botSource",
     }
   }
-  if (pathname === shopContentPath) {
+  if (pathname === shopContentPath || pathname === menuPath) {
     return {
       parent: { titleKey: "nav.botConfig", href: botSourcePath },
-      titleKey: "nav.shopContent",
+      titleKey: pathname === menuPath ? "nav.menu" : "nav.shopContent",
     }
   }
   if (pathname === botConfigPath) {

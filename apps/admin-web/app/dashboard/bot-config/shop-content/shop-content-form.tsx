@@ -45,7 +45,6 @@ import {
 import { Input } from "@/components/ui/input"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { BannerImageError, compressBannerImage } from "@/lib/banner-image"
@@ -632,25 +631,6 @@ export function ShopContentForm() {
                 onChange={(event) => updateTemplate(activeChannel, "en", event.target.value)}
               />
             </Field>
-          </div>
-
-          <div className="flex items-center justify-between gap-4 rounded-lg border p-3.5">
-            <div className="flex flex-col gap-0.5">
-              <label
-                htmlFor="shop-show-api-key"
-                className="text-sm font-medium text-foreground"
-              >
-                {t("shopContent.showApiKey")}
-              </label>
-              <p className="text-xs text-muted-foreground">
-                {t("shopContent.showApiKeyDescription")}
-              </p>
-            </div>
-            <Switch
-              id="shop-show-api-key"
-              checked={state.showApiKeyButton}
-              onCheckedChange={(checked) => updateField("showApiKeyButton", checked)}
-            />
           </div>
         </CardContent>
 

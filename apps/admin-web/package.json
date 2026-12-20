@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "test:e2e": "node e2e/catalog.e2e.mjs",
-    "test:e2e:bot-config": "node e2e/bot-config.e2e.mjs"
+    "test:e2e:bot-config": "node e2e/bot-config.e2e.mjs",
+    "test:e2e:menu": "node e2e/bot-config.e2e.mjs --menu"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

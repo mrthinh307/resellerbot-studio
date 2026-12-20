@@ -49,6 +49,7 @@ export function BotSwitcher() {
 
   async function handleSelect(botId: number, name: string) {
     if (botId === activeBotId || switchingBot) return
+    if (!window.dispatchEvent(new Event("admin:before-bot-switch", { cancelable: true }))) return
     try {
       await switchBot(botId)
       if (isMobile) setOpenMobile(false)

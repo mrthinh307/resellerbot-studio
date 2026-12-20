@@ -43,6 +43,7 @@ export type Product = {
   stock_quantity?: number | null
   pricing_mode?: ProductPricingMode
   last_synced_at?: string | null
+  category_locked?: boolean
 }
 
 const MAX_NAME_LENGTH = 120

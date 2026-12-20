@@ -1,6 +1,6 @@
 "use client"
 
-import { ChevronDownIcon, Columns3Icon, PlusIcon, SearchIcon, XIcon } from "lucide-react"
+import { ChevronDownIcon, Columns3Icon, PlusIcon, SearchIcon, Settings2Icon, XIcon } from "lucide-react"
 import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -31,6 +31,7 @@ import { botsPath, productPath } from "@/lib/admin-navigation"
 import { usePaginatedResource } from "@/lib/use-paginated-resource"
 import { cn } from "@/lib/utils"
 
+import { CategoryGridSettingsSheet } from "./category-grid-settings-sheet"
 import { type Category, CategoryForm } from "./category-form"
 import { CategoryPagination, CategoryTable } from "./category-table"
 
@@ -346,6 +347,7 @@ function CategoryManagerForBot({ activeBotId }: { activeBotId: number | null }) 
   const [showStatus, setShowStatus] = useState(true)
   const [showDisplayOrder, setShowDisplayOrder] = useState(true)
   const [editor, setEditor] = useState<Category | "new" | null>(null)
+  const [gridSettingsOpen, setGridSettingsOpen] = useState(false)
   const [visibility, setVisibility] = useState<Category | null>(null)
   const [deleting, setDeleting] = useState<Category | null>(null)
   const [bulkAction, setBulkAction] = useState<BulkAction | null>(null)
@@ -614,6 +616,16 @@ function CategoryManagerForBot({ activeBotId }: { activeBotId: number | null }) 
               )}
             </div>
             <div className="flex shrink-0 items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                aria-label={t("categories.telegramLayout")}
+                title={t("categories.telegramLayout")}
+                onClick={() => setGridSettingsOpen(true)}
+              >
+                <Settings2Icon aria-hidden="true" />
+                <span className="hidden lg:inline">{t("categories.telegramLayout")}</span>
+              </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger render={<Button variant="outline" className="gap-2" />}>
                   <Columns3Icon data-icon="inline-start" aria-hidden="true" />
@@ -769,6 +781,12 @@ function CategoryManagerForBot({ activeBotId }: { activeBotId: number | null }) 
         onClose={() => setBulkAction(null)}
         onCompleted={() => { setBulkAction(null); loadPage({}, { invalidate: true }); void refreshSession() }}
       />}
+      {gridSettingsOpen && activeBotId !== null && (
+        <CategoryGridSettingsSheet
+          botId={activeBotId}
+          onOpenChange={setGridSettingsOpen}
+        />
+      )}
     </div>
   )
 }
