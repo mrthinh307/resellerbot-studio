@@ -79,7 +79,7 @@ class Migration0006AndHelpersTests(IsolatedAsyncioTestCase):
             async with engine.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0011_category_grid_settings",
+                    "0016_out_of_stock_visibility",
                 )
 
                 def _inspect_schema(sync_conn):
@@ -131,7 +131,7 @@ class Migration0006AndHelpersTests(IsolatedAsyncioTestCase):
             async with engine.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0011_category_grid_settings",
+                    "0016_out_of_stock_visibility",
                 )
 
     def test_normalize_completion_templates_and_e2e_verifier(self) -> None:
@@ -485,6 +485,12 @@ class BotConfigApiTests(TestCase):
         self.assertEqual(initial.status_code, 200)
         self.assertEqual(initial.json()["settings"]["catalog_category_rows"], 4)
         self.assertEqual(initial.json()["settings"]["catalog_category_columns"], 2)
+        self.assertEqual(initial.json()["settings"]["category_colors"]["in_stock"], "success")
+        colors = dict(enabled=False, in_stock="primary", out_of_stock="default", empty="danger")
+        response = self.owner_a_client.put(
+            config_path, headers=HEADERS, json=self._base_config_payload(category_colors=colors)
+        )
+        self.assertEqual(response.json()["settings"]["category_colors"], colors)
 
         saved = self.owner_a_client.put(
             config_path,
@@ -498,11 +504,13 @@ class BotConfigApiTests(TestCase):
         reread = self.owner_a_client.get(config_path)
         self.assertEqual(reread.json()["settings"]["catalog_category_rows"], 5)
         self.assertEqual(reread.json()["settings"]["catalog_category_columns"], 3)
+        self.assertEqual(reread.json()["settings"]["category_colors"], colors)
 
     def test_category_grid_settings_reject_invalid_dimensions(self) -> None:
         self._sign_in(self.admin_client, ADMIN_EMAIL, ADMIN_PASSWORD)
         config_path = "/api/admin/bots/1/config"
         invalid_dimensions = (
+            {"category_colors": {"in_stock": "purple"}},
             {"catalog_category_rows": 0, "catalog_category_columns": 2},
             {"catalog_category_rows": 101, "catalog_category_columns": 1},
             {"catalog_category_rows": 1, "catalog_category_columns": 0},
@@ -531,14 +539,21 @@ class BotConfigApiTests(TestCase):
         updated_a = self.owner_a_client.put(
             f"/api/admin/bots/{bot_a['id']}/config",
             headers=HEADERS,
-            json=self._base_config_payload(catalog_category_rows=5, catalog_category_columns=3),
+            json=self._base_config_payload(
+                catalog_category_rows=5,
+                catalog_category_columns=3,
+                category_colors={"enabled": False, "in_stock": "primary"},
+            ),
         )
         self.assertEqual(updated_a.status_code, 200)
+        self.assertFalse(updated_a.json()["settings"]["category_colors"]["enabled"])
 
         config_b = self.owner_b_client.get(f"/api/admin/bots/{bot_b['id']}/config")
         self.assertEqual(config_b.status_code, 200)
         self.assertEqual(config_b.json()["settings"]["catalog_category_rows"], 4)
         self.assertEqual(config_b.json()["settings"]["catalog_category_columns"], 2)
+        self.assertTrue(config_b.json()["settings"]["category_colors"]["enabled"])
+        self.assertEqual(config_b.json()["settings"]["category_colors"]["in_stock"], "success")
 
     def test_supplier_sources_encryption_crud_and_cross_tenant_bot_isolation(self) -> None:
         self._sign_in(self.admin_client, ADMIN_EMAIL, ADMIN_PASSWORD)

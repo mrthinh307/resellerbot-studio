@@ -7,13 +7,19 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from telebot_studio.db.models import (
+    BankEvent,
     BotInstance,
     BotMenu,
     BotSetting,
+    BotWallet,
     CatalogCategory,
     CatalogProduct,
+    InventoryItem,
+    Order,
     PlatformUser,
+    StoreAuditEvent,
     Tenant,
+    WalletTopup,
 )
 from telebot_studio.menu.templates import menu_template
 
@@ -49,6 +55,7 @@ class BotDeleteStatus(StrEnum):
     DELETED = "deleted"
     NOT_FOUND = "not_found"
     PROTECTED = "protected"
+    HAS_STORE_DATA = "has_store_data"
 
 
 @dataclass(frozen=True)
@@ -576,6 +583,24 @@ class PlatformRepository:
             await self.get_bot_with_counts(bot_id, tenant_id=tenant_id),
         )
 
+    async def _bot_has_store_data_in_session(self, session: AsyncSession, bot_id: int) -> bool:
+        for model in (BotWallet, Order, WalletTopup, BankEvent, InventoryItem, StoreAuditEvent):
+            exists = await session.scalar(
+                select(model.bot_id).where(model.bot_id == bot_id).limit(1)
+            )
+            if exists is not None:
+                return True
+        return False
+
+    async def bot_has_store_data(self, bot_id: int, *, tenant_id: int | None = None) -> bool:
+        async with self._sessions() as session:
+            statement = select(BotInstance.id).where(BotInstance.id == bot_id)
+            if tenant_id is not None:
+                statement = statement.where(BotInstance.tenant_id == tenant_id)
+            if await session.scalar(statement) is None:
+                return False
+            return await self._bot_has_store_data_in_session(session, bot_id)
+
     async def delete_bot(self, bot_id: int, *, tenant_id: int | None = None) -> BotDeleteStatus:
         if bot_id == 1:
             bot = await self.get_bot(bot_id, tenant_id=tenant_id)
@@ -583,12 +608,17 @@ class PlatformRepository:
                 return BotDeleteStatus.NOT_FOUND
             return BotDeleteStatus.PROTECTED
 
-        async with self._sessions.begin() as session:
-            statement = select(BotInstance).where(BotInstance.id == bot_id)
-            if tenant_id is not None:
-                statement = statement.where(BotInstance.tenant_id == tenant_id)
-            bot = await session.scalar(statement)
-            if bot is None:
-                return BotDeleteStatus.NOT_FOUND
-            await session.delete(bot)
+        try:
+            async with self._sessions.begin() as session:
+                statement = select(BotInstance).where(BotInstance.id == bot_id)
+                if tenant_id is not None:
+                    statement = statement.where(BotInstance.tenant_id == tenant_id)
+                bot = await session.scalar(statement)
+                if bot is None:
+                    return BotDeleteStatus.NOT_FOUND
+                if await self._bot_has_store_data_in_session(session, bot_id):
+                    return BotDeleteStatus.HAS_STORE_DATA
+                await session.delete(bot)
+        except IntegrityError:
+            return BotDeleteStatus.HAS_STORE_DATA
         return BotDeleteStatus.DELETED

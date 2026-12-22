@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from telebot_studio.config import BACKEND_ROOT
 
+LATEST_MIGRATION_REVISION = "0016_out_of_stock_visibility"
 _MIGRATION_LOCK_KEY = 734219851
 
 
@@ -19,6 +20,7 @@ async def upgrade_database(engine: AsyncEngine) -> None:
     if engine.dialect.name == "sqlite":
         async with engine.connect() as connection:
             raw_conn = await connection.execution_options(isolation_level="AUTOCOMMIT")
+            await raw_conn.exec_driver_sql("PRAGMA busy_timeout=30000")
             await raw_conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
             try:
                 await raw_conn.exec_driver_sql("BEGIN IMMEDIATE")

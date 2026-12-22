@@ -12,11 +12,14 @@ from telebot_studio.catalog_admin import (
     ProductChange,
     ProductOperation,
 )
+from telebot_studio.db.inventory import available_count, available_counts_by_product
 from telebot_studio.db.models import (
     BotSetting,
     CatalogAdminAudit,
     CatalogCategory,
     CatalogProduct,
+    InventoryItem,
+    Order,
     SupplierSource,
 )
 from telebot_studio.suppliers.pricing import calculate_reseller_price_vnd
@@ -26,12 +29,21 @@ class CategoryDeleteResult(StrEnum):
     DELETED = "deleted"
     NOT_FOUND = "not_found"
     HAS_PRODUCTS = "has_products"
+    HAS_STORE_DATA = "has_store_data"
+
+
+class ProductDeleteResult(StrEnum):
+    DELETED = "deleted"
+    NOT_FOUND = "not_found"
+    HAS_STORE_DATA = "has_store_data"
 
 
 class ProductSaveStatus(StrEnum):
     SAVED = "saved"
     NOT_FOUND = "not_found"
     CATEGORY_NOT_FOUND = "category_not_found"
+    FULFILLMENT_LOCKED = "fulfillment_locked"
+    INVALID_FULFILLMENT_MODE = "invalid_fulfillment_mode"
 
 
 @dataclass(frozen=True)
@@ -49,6 +61,26 @@ def _like_pattern(query: str) -> str | None:
         return None
     escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
+
+
+def _inventory_available_subquery(bot_id: int) -> ScalarSelect[int]:
+    return (
+        select(func.count(InventoryItem.id))
+        .where(
+            InventoryItem.bot_id == bot_id,
+            InventoryItem.product_id == CatalogProduct.id,
+            InventoryItem.status == "available",
+        )
+        .correlate(CatalogProduct)
+        .scalar_subquery()
+    )
+
+
+def _in_stock(bot_id: int):
+    return case(
+        (CatalogProduct.fulfillment_mode == "inventory", _inventory_available_subquery(bot_id) > 0),
+        else_=or_(CatalogProduct.stock_quantity.is_(None), CatalogProduct.stock_quantity > 0),
+    )
 
 
 def _category_product_count_subquery(bot_id: int) -> ScalarSelect[int]:
@@ -104,6 +136,24 @@ class CatalogRepository:
         )
         async with self._sessions() as session:
             return (await session.scalars(statement)).all()
+
+    async def category_stock(self, category_ids: Sequence[int]) -> dict[int, bool]:
+        """Omit categories without visible products so their buttons stay neutral."""
+        if not category_ids:
+            return {}
+        statement = (
+            select(
+                CatalogProduct.category_id, func.max(case((_in_stock(self._bot_id), 1), else_=0))
+            )
+            .where(
+                CatalogProduct.bot_id == self._bot_id,
+                CatalogProduct.category_id.in_(category_ids),
+                CatalogProduct.is_visible,
+            )
+            .group_by(CatalogProduct.category_id)
+        )
+        async with self._sessions() as session:
+            return {key: bool(value) for key, value in await session.execute(statement)}
 
     async def get_category(self, category_id: int) -> CatalogCategory | None:
         statement = select(CatalogCategory).where(
@@ -234,6 +284,32 @@ class CatalogRepository:
             )
         return category_id
 
+    async def _products_have_store_data(
+        self, session: AsyncSession, product_ids: Sequence[int]
+    ) -> bool:
+        if not product_ids:
+            return False
+        has_inventory = await session.scalar(
+            select(InventoryItem.id)
+            .where(
+                InventoryItem.bot_id == self._bot_id,
+                InventoryItem.product_id.in_(product_ids),
+            )
+            .limit(1)
+        )
+        if has_inventory is not None:
+            return True
+        has_active_order = await session.scalar(
+            select(Order.id)
+            .where(
+                Order.bot_id == self._bot_id,
+                Order.product_id_snapshot.in_(product_ids),
+                Order.status.in_(("pending", "processing")),
+            )
+            .limit(1)
+        )
+        return has_active_order is not None
+
     async def _cascade_delete_categories(
         self,
         category_ids: Sequence[int],
@@ -269,6 +345,8 @@ class CatalogRepository:
                         )
                     ).all()
                 )
+                if await self._products_have_store_data(session, product_ids):
+                    return CategoryDeleteResult.HAS_STORE_DATA
                 if product_ids:
                     await session.execute(
                         delete(CatalogProduct).where(
@@ -302,7 +380,7 @@ class CatalogRepository:
                         )
                     )
         except IntegrityError:
-            return CategoryDeleteResult.HAS_PRODUCTS
+            return CategoryDeleteResult.HAS_STORE_DATA
         return CategoryDeleteResult.DELETED
 
     async def delete_category(
@@ -469,11 +547,9 @@ class CatalogRepository:
         if source_id is not None:
             filters.append(CatalogProduct.source_id == source_id)
         if stock == "in_stock":
-            filters.append(
-                or_(CatalogProduct.stock_quantity.is_(None), CatalogProduct.stock_quantity > 0)
-            )
+            filters.append(_in_stock(self._bot_id))
         elif stock == "out_of_stock":
-            filters.append(CatalogProduct.stock_quantity == 0)
+            filters.append(~_in_stock(self._bot_id))
         pattern = _like_pattern(query)
         if pattern is not None:
             filters.append(
@@ -566,6 +642,9 @@ class CatalogRepository:
                     return ProductSaveStatus.CATEGORY_NOT_FOUND, None
             if change.operation == ProductOperation.CREATE:
                 values.setdefault("pricing_mode", "manual")
+                if values.get("fulfillment_mode") == "supplier":
+                    return ProductSaveStatus.INVALID_FULFILLMENT_MODE, None
+                values.setdefault("fulfillment_mode", "unconfigured")
                 product = CatalogProduct(bot_id=self._bot_id, **values)
                 session.add(product)
                 await session.flush()
@@ -581,6 +660,37 @@ class CatalogRepository:
                 if product is None:
                     return ProductSaveStatus.NOT_FOUND, None
                 if change.operation == ProductOperation.EDIT:
+                    if product.source_id is not None:
+                        if "fulfillment_mode" in values:
+                            values["fulfillment_mode"] = "supplier"
+                    else:
+                        requested_mode = values.get("fulfillment_mode")
+                        if requested_mode == "supplier":
+                            return ProductSaveStatus.INVALID_FULFILLMENT_MODE, None
+                        if (
+                            requested_mode is not None
+                            and requested_mode != product.fulfillment_mode
+                        ):
+                            has_reserved = await session.scalar(
+                                select(InventoryItem.id)
+                                .where(
+                                    InventoryItem.bot_id == self._bot_id,
+                                    InventoryItem.product_id == product.id,
+                                    InventoryItem.status == "reserved",
+                                )
+                                .limit(1)
+                            )
+                            has_active_order = await session.scalar(
+                                select(Order.id)
+                                .where(
+                                    Order.bot_id == self._bot_id,
+                                    Order.product_id_snapshot == product.id,
+                                    Order.status.in_(("pending", "processing")),
+                                )
+                                .limit(1)
+                            )
+                            if has_reserved is not None or has_active_order is not None:
+                                return ProductSaveStatus.FULFILLMENT_LOCKED, None
                     if (
                         product.source_id is not None
                         and values["category_id"] != product.category_id
@@ -616,28 +726,33 @@ class CatalogRepository:
         *,
         actor_telegram_id: int | None = None,
         actor_user_id: int | None = None,
-    ) -> bool:
-        async with self._sessions.begin() as session:
-            product = await session.scalar(
-                select(CatalogProduct).where(
-                    CatalogProduct.bot_id == self._bot_id, CatalogProduct.id == product_id
+    ) -> ProductDeleteResult:
+        try:
+            async with self._sessions.begin() as session:
+                product = await session.scalar(
+                    select(CatalogProduct).where(
+                        CatalogProduct.bot_id == self._bot_id, CatalogProduct.id == product_id
+                    )
                 )
-            )
-            if product is None:
-                return False
-            await session.delete(product)
-            await session.flush()
-            session.add(
-                CatalogAdminAudit(
-                    bot_id=self._bot_id,
-                    actor_telegram_id=actor_telegram_id,
-                    actor_user_id=actor_user_id,
-                    action=ProductOperation.DELETE.value,
-                    entity_type="product",
-                    entity_id=product_id,
+                if product is None:
+                    return ProductDeleteResult.NOT_FOUND
+                if await self._products_have_store_data(session, (product_id,)):
+                    return ProductDeleteResult.HAS_STORE_DATA
+                await session.delete(product)
+                await session.flush()
+                session.add(
+                    CatalogAdminAudit(
+                        bot_id=self._bot_id,
+                        actor_telegram_id=actor_telegram_id,
+                        actor_user_id=actor_user_id,
+                        action=ProductOperation.DELETE.value,
+                        entity_type="product",
+                        entity_id=product_id,
+                    )
                 )
-            )
-        return True
+        except IntegrityError:
+            return ProductDeleteResult.HAS_STORE_DATA
+        return ProductDeleteResult.DELETED
 
     async def reorder_products(
         self,
@@ -680,38 +795,43 @@ class CatalogRepository:
         *,
         actor_telegram_id: int | None = None,
         actor_user_id: int | None = None,
-    ) -> bool:
-        async with self._sessions.begin() as session:
-            products = list(
-                (
-                    await session.scalars(
-                        select(CatalogProduct).where(
-                            CatalogProduct.bot_id == self._bot_id,
-                            CatalogProduct.id.in_(product_ids),
+    ) -> ProductDeleteResult:
+        try:
+            async with self._sessions.begin() as session:
+                products = list(
+                    (
+                        await session.scalars(
+                            select(CatalogProduct).where(
+                                CatalogProduct.bot_id == self._bot_id,
+                                CatalogProduct.id.in_(product_ids),
+                            )
+                        )
+                    ).all()
+                )
+                if len(products) != len(product_ids):
+                    return ProductDeleteResult.NOT_FOUND
+                if await self._products_have_store_data(session, product_ids):
+                    return ProductDeleteResult.HAS_STORE_DATA
+                for product in products:
+                    await session.delete(product)
+                await session.flush()
+                for product in products:
+                    session.add(
+                        CatalogAdminAudit(
+                            bot_id=self._bot_id,
+                            actor_telegram_id=actor_telegram_id,
+                            actor_user_id=actor_user_id,
+                            action=ProductOperation.DELETE.value,
+                            entity_type="product",
+                            entity_id=product.id,
                         )
                     )
-                ).all()
-            )
-            if len(products) != len(product_ids):
-                return False
-            for product in products:
-                await session.delete(product)
-            await session.flush()
-            for product in products:
-                session.add(
-                    CatalogAdminAudit(
-                        bot_id=self._bot_id,
-                        actor_telegram_id=actor_telegram_id,
-                        actor_user_id=actor_user_id,
-                        action=ProductOperation.DELETE.value,
-                        entity_type="product",
-                        entity_id=product.id,
-                    )
-                )
-        return True
+        except IntegrityError:
+            return ProductDeleteResult.HAS_STORE_DATA
+        return ProductDeleteResult.DELETED
 
     async def list_products(
-        self, category_id: int, *, offset: int, limit: int
+        self, category_id: int, *, offset: int, limit: int, hide_out_of_stock: bool = False
     ) -> Sequence[CatalogProduct]:
         statement = (
             select(CatalogProduct)
@@ -724,13 +844,24 @@ class CatalogRepository:
                 CatalogCategory.is_visible,
             )
             .order_by(CatalogProduct.sort_order, CatalogProduct.id)
-            .offset(offset)
-            .limit(limit)
         )
+        if hide_out_of_stock:
+            statement = statement.where(_in_stock(self._bot_id))
+        statement = statement.offset(offset).limit(limit)
         async with self._sessions() as session:
-            return (await session.scalars(statement)).all()
+            products = list((await session.scalars(statement)).all())
+            inv_ids = [p.id for p in products if p.fulfillment_mode == "inventory"]
+            if inv_ids:
+                counts = await available_counts_by_product(session, self._bot_id, inv_ids)
+                for product in products:
+                    if product.fulfillment_mode == "inventory":
+                        session.expunge(product)
+                        product.stock_quantity = counts.get(product.id, 0)
+            return products
 
-    async def get_product(self, product_id: int) -> CatalogProduct | None:
+    async def get_product(
+        self, product_id: int, *, hide_out_of_stock: bool = False
+    ) -> CatalogProduct | None:
         statement = (
             select(CatalogProduct)
             .join(CatalogCategory)
@@ -742,5 +873,12 @@ class CatalogRepository:
                 CatalogCategory.is_visible,
             )
         )
+        if hide_out_of_stock:
+            statement = statement.where(_in_stock(self._bot_id))
         async with self._sessions() as session:
-            return await session.scalar(statement)
+            product = await session.scalar(statement)
+            if product is not None and product.fulfillment_mode == "inventory":
+                count = await available_count(session, self._bot_id, product.id)
+                session.expunge(product)
+                product.stock_quantity = count
+            return product
