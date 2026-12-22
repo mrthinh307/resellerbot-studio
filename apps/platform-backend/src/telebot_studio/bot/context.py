@@ -13,9 +13,10 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from telebot_studio.config import load_usd_to_vnd_rate
 from telebot_studio.db.models import BotInstance, BotMenu, BotSetting, CatalogCategory
 from telebot_studio.menu.actions import action_allowed
-from telebot_studio.menu.schemas import MenuButton, MenuConfig
+from telebot_studio.menu.schemas import CategoryColors, MenuButton, MenuConfig
 
 logger = logging.getLogger(__name__)
 
@@ -82,10 +83,14 @@ class BotContext:
     topic_id: str = ""
     chat_id_or_username: str = ""
     require_channel_join: bool = False
+    owner_order_alerts: bool = True
     show_api_key_button: bool = True
     base_currency: str = "locale_default"
+    usd_to_vnd_rate: int = 25_000
     catalog_category_rows: int = 4
     catalog_category_columns: int = 2
+    category_colors: CategoryColors = field(default_factory=CategoryColors)
+    show_out_of_stock_products: bool = True
     completion_templates: dict[str, dict[str, str]] = field(default_factory=dict)
     menu: MenuConfig | None = None
     menu_version: int = 0
@@ -263,8 +268,16 @@ class BotContextProvider(Protocol):
 
 
 class DatabaseBotContextLoader:
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        *,
+        usd_to_vnd_rate: int | None = None,
+    ) -> None:
         self._sessions = session_factory
+        self._usd_to_vnd_rate = (
+            usd_to_vnd_rate if usd_to_vnd_rate is not None else load_usd_to_vnd_rate()
+        )
 
     async def load_bot_context(self, bot_id: int) -> BotContext | None:
         statement = (
@@ -310,6 +323,7 @@ class DatabaseBotContextLoader:
             status=bot.status,
             owner_telegram_id=bot.owner_telegram_id,
             enabled_modules=enabled_modules,
+            usd_to_vnd_rate=self._usd_to_vnd_rate,
             menu=menu,
             menu_version=version or 0,
             visible_menu_categories=visible_categories,
@@ -329,10 +343,13 @@ class DatabaseBotContextLoader:
             topic_id=setting.topic_id,
             chat_id_or_username=setting.chat_id_or_username,
             require_channel_join=setting.require_channel_join,
+            owner_order_alerts=bool(setting.owner_order_alerts),
             show_api_key_button=setting.show_api_key_button,
             base_currency=setting.base_currency,
             catalog_category_rows=setting.catalog_category_rows,
             catalog_category_columns=setting.catalog_category_columns,
+            category_colors=CategoryColors.model_validate(setting.category_colors or {}),
+            show_out_of_stock_products=setting.show_out_of_stock_products,
             completion_templates=dict(setting.completion_templates or {}),
         )
 

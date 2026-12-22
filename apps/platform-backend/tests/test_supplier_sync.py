@@ -194,7 +194,7 @@ class Migration0007Tests(IsolatedAsyncioTestCase):
             async with engine.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0011_category_grid_settings",
+                    "0016_out_of_stock_visibility",
                 )
 
                 def _inspect(sync_conn: Any):
@@ -259,7 +259,7 @@ class Migration0009Tests(IsolatedAsyncioTestCase):
             async with engine.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0011_category_grid_settings",
+                    "0016_out_of_stock_visibility",
                 )
                 columns = await connection.run_sync(
                     lambda sync_conn: {
@@ -297,7 +297,7 @@ class Migration0009Tests(IsolatedAsyncioTestCase):
             async with engine.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0011_category_grid_settings",
+                    "0016_out_of_stock_visibility",
                 )
 
 
@@ -555,6 +555,7 @@ class SupplierSyncIntegrationTests(IsolatedAsyncioTestCase):
             self.assertEqual(sent.chat_id, -1001234567890)
             self.assertEqual(sent.message_thread_id, 77)
             self.assertIn("ChatGPT Plus", sent.text)
+            self.assertIsNone(sent.reply_markup)
 
             page, total, _ = await catalog_repo.get_admin_product_page(
                 offset=0, limit=20, is_visible=None, source_id=source.id
@@ -571,6 +572,9 @@ class SupplierSyncIntegrationTests(IsolatedAsyncioTestCase):
                 p1.name_vi = "ChatGPT Plus VIP"
                 p1.pricing_mode = "manual"
                 p1.price_vnd = 155_000
+                setting = await session.get(BotSetting, 1)
+                setting.chat_id_or_username = ""
+                setting.topic_id = ""
 
             # 3. Re-sync: ext-1 preserves custom name & manual price; ext-2 restocks 0->3; ext-3 missing? Wait ext-2 stays, let's drop ext-1?
             # Actually keep ext-1 with new source price 110_000, restock ext-2 0->3, and later drop ext-2.
@@ -602,6 +606,11 @@ class SupplierSyncIntegrationTests(IsolatedAsyncioTestCase):
             self.assertEqual(len(res2.restock_events), 1)
             self.assertEqual(res2.restock_events[0].name_vi, "Midjourney Pro")
             self.assertFalse(res2.restock_events[0].is_new)
+            restock = self.created_bots[0].sent_messages[-1]
+            self.assertEqual(restock.chat_id, 9001)
+            [[buy]] = restock.reply_markup.inline_keyboard
+            self.assertEqual(buy.text, "🛒 Mua ngay")
+            self.assertEqual(buy.callback_data, f"catalog:p:{by_ext['ext-2'].id}:0:0")
 
             page2, _, _ = await catalog_repo.get_admin_product_page(
                 offset=0, limit=20, is_visible=None
@@ -1058,7 +1067,7 @@ class SupplierSyncIntegrationTests(IsolatedAsyncioTestCase):
             )
             async with sessions.begin() as session:
                 cat = CatalogCategory(
-                    bot_id=1, name_vi="Kho số", name_en="Digital", is_visible=True
+                    bot_id=1, name_vi="🎬 Kho số", name_en="Digital", is_visible=True
                 )
                 session.add(cat)
                 await session.flush()
@@ -1069,14 +1078,14 @@ class SupplierSyncIntegrationTests(IsolatedAsyncioTestCase):
                             category_id=cat.id,
                             name_vi="Thủ công",
                             name_en="Manual",
-                            price_vnd=50_000,
+                            price_vnd=50_500,
                             stock_quantity=None,
                             is_visible=True,
                         ),
                         CatalogProduct(
                             bot_id=1,
                             category_id=cat.id,
-                            name_vi="Có sẵn",
+                            name_vi="Có sẵn gói nâng cấp cá nhân 30 ngày bảo hành đầy đủ",
                             name_en="In Stock",
                             price_vnd=100_000,
                             stock_quantity=5,
@@ -1121,9 +1130,11 @@ class SupplierSyncIntegrationTests(IsolatedAsyncioTestCase):
             _, prod_msg = await dispatch(cat_btn.callback_data)
             assert isinstance(prod_msg, EditMessageText)
             labels = [b.text for row in prod_msg.reply_markup.inline_keyboard for b in row]
-            self.assertIn("Thủ công · 50.000 VND", labels)
-            self.assertIn("Có sẵn · 100.000 VND · Tồn kho: 5", labels)
-            self.assertIn("Tạm hết · 100.000 VND · Hết hàng", labels)
+            self.assertIn("🎬 Thủ công | 50,5k", labels)
+            self.assertIn(
+                "🎬 Có sẵn gói nâng cấp cá nhân 30 ngày bảo hành đầy đủ | 100k | 📦 5", labels
+            )
+            self.assertIn("❌ Tạm hết | 100k | 📦 0", labels)
 
             # Check detail views
             btn_in_stock = next(
@@ -1156,7 +1167,7 @@ class Migration0010Tests(IsolatedAsyncioTestCase):
             async with engine.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0011_category_grid_settings",
+                    "0016_out_of_stock_visibility",
                 )
 
                 def _inspect_cols(sync_conn: Any) -> tuple[set[str], set[str]]:
@@ -1201,7 +1212,7 @@ class Migration0010Tests(IsolatedAsyncioTestCase):
             async with engine.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0011_category_grid_settings",
+                    "0016_out_of_stock_visibility",
                 )
 
 
@@ -1489,7 +1500,12 @@ class CategoryGroupingAndLockingTests(IsolatedAsyncioTestCase):
 
     def test_matching_rules_and_preset(self) -> None:
         rules = DIGITAL_AI_GROUPING_PRESET.rules
-        self.assertEqual(len(rules), 62)
+        self.assertEqual(len(rules), 61)
+        for name in ("Gemini Pro", "Google One", "GG One"):
+            rule = match_grouping_rule(name, "account", rules)
+            self.assertEqual(rule.id, "google_one")
+            self.assertEqual(rule.category_name_vi, "☁️ Google One")
+            self.assertEqual(rule.category_name_en, "☁️ Google One")
         self.assertEqual(len({rule.id for rule in rules}), len(rules))
         self.assertEqual(
             match_grouping_rule("Gmail Random 2012", "account", rules).id,
@@ -1809,7 +1825,7 @@ class CategoryGroupingAndLockingTests(IsolatedAsyncioTestCase):
             preset_resp = client.get("/api/admin/bots/1/sources/grouping-preset")
             self.assertEqual(preset_resp.status_code, 200)
             preset = preset_resp.json()
-            self.assertGreaterEqual(len(preset["rules"]), 62)
+            self.assertEqual(len(preset["rules"]), len(DIGITAL_AI_GROUPING_PRESET.rules))
 
             # 6. Preview grouping
             preview_resp = client.post(

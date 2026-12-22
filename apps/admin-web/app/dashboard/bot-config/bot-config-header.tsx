@@ -21,7 +21,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Separator } from "@/components/ui/separator"
-import { botsPath, menuPath } from "@/lib/admin-navigation"
+import { bankingPath, botsPath, menuPath } from "@/lib/admin-navigation"
 
 import { useBotConfig } from "./bot-config-store"
 
@@ -60,7 +60,8 @@ export function BotConfigHeader() {
     resetDefaults,
   } = useBotConfig()
 
-  if (usePathname() === menuPath) return null
+  const pathname = usePathname()
+  if (pathname === menuPath || pathname === bankingPath) return null
 
   const actionsDisabled = loading || saving || verifying || resetting || botId === null
   const telegramStatus = TELEGRAM_STATUS_META[telegramVerification]

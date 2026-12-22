@@ -9,6 +9,7 @@ This repository is transitioning from the single-bot **SUPER MAX STORE** into a 
 - [AI agent instructions](AGENTS.md)
 - [Project context and roadmap](docs/project-context.md)
 - [Architecture](docs/architecture.md)
+- [Store operations runbook](docs/store-operations.md)
 
 ## Local setup
 
@@ -58,6 +59,12 @@ Install Node.js 24 and follow the [Admin Web setup](apps/admin-web/README.md) to
 Select a bot in **Bot Config → Bot menu**, choose a template or start blank, and edit the Vietnamese and English welcome, quick keyboard, inline menu and command list. **Save draft** stores your work privately. **Publish** activates it. **Restore previous** loads the last version as a draft. New bots start with a language picker and greeting only. Migration `0008` keeps existing layouts and visibility rules.
 
 Supplier sync updates the catalog independently. If Telegram command registration is pending, use **Retry command sync**. Send `/start` in a private chat to refresh the reply keyboard. See the [operator guide](docs/menu-builder.md) for examples and limits. Run `npm run test:e2e:menu` from `apps/admin-web/` to exercise the editor on a temporary database.
+
+## Store wallets, orders & SePay
+
+Milestone 5 adds per-bot 64-bit integer VND wallets, SePay HMAC-SHA256 webhook top-ups (`NP...` 30-minute codes), encrypted inventory bulk import, manual delivery, automated `canboso_v2` supplier fulfillment, refunds/reconciliation, and real Dashboard Overview KPIs with health indicators. VND Wallet buys all configured products (`supplier`, `inventory`, `manual`; Telegram Stars `XTR` is skipped per D1, and `internal_source_v1` purchase stays disabled pending a verified API contract). Reseller API (`/api`) is scoped for Milestone 6.
+
+See the [store operations runbook](docs/store-operations.md) for webhook setup, review queues, reconciliation, and backup rules. Run `npm run test:e2e:commerce` from `apps/admin-web/` to exercise the commerce flows end to end on a temporary database.
 
 ## Catalog administration
 

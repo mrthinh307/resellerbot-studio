@@ -31,9 +31,18 @@ from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from telebot_studio.admin_api.auth import COOKIE_NAME, SESSION_TTL, AdminAuth, hash_password
+from telebot_studio.admin_api.banking import install_banking_routes
 from telebot_studio.admin_api.bot_menu import install_menu_routes
+from telebot_studio.admin_api.inventory import install_inventory_routes
+from telebot_studio.admin_api.orders import install_order_routes
 from telebot_studio.admin_api.settings import AdminSettings, load_admin_settings
-from telebot_studio.bot.runtime import BotRuntimeManager, WebhookDispatchStatus
+from telebot_studio.admin_api.store import install_store_routes
+from telebot_studio.admin_api.wallets import install_wallet_routes
+from telebot_studio.bot.runtime import (
+    BotRuntimeManager,
+    RuntimeTelegramSender,
+    WebhookDispatchStatus,
+)
 from telebot_studio.catalog_admin import (
     CategoryChange,
     CategoryOperation,
@@ -57,9 +66,11 @@ from telebot_studio.db.catalog import (
     CatalogRepository,
     CategoryDeleteResult,
     ProductAdminRow,
+    ProductDeleteResult,
     ProductSaveStatus,
 )
 from telebot_studio.db.engine import database_engine
+from telebot_studio.db.inventory import derive_inventory_hmac_key
 from telebot_studio.db.migrations import upgrade_database
 from telebot_studio.db.models import BotInstance, CatalogCategory, PlatformUser, SupplierSource
 from telebot_studio.db.platform import (
@@ -72,7 +83,10 @@ from telebot_studio.db.platform import (
     TenantWithDetails,
     UserCreateStatus,
 )
+from telebot_studio.menu.schemas import CategoryColors
 from telebot_studio.security.secrets import SecretCipher, mask_secret
+from telebot_studio.store.worker import StoreJobWorker
+from telebot_studio.store.worker_handlers import register_store_job_handlers
 from telebot_studio.suppliers.base import (
     SupplierAuthError,
     SupplierError,
@@ -494,6 +508,8 @@ class BotSettingsView(BaseModel):
     auto_sync_catalog: bool
     catalog_category_rows: int
     catalog_category_columns: int
+    category_colors: CategoryColors
+    show_out_of_stock_products: bool
     require_channel_join: bool
     restock_notifications: bool
     broadcast_mirroring: bool
@@ -521,7 +537,9 @@ class BotConfigUpdateForm(BaseModel):
     sync_source_notifications: StrictBool = True
     auto_sync_catalog: StrictBool = True
     catalog_category_rows: StrictInt = Field(default=4, ge=1, le=100)
+    category_colors: CategoryColors | None = None
     catalog_category_columns: StrictInt = Field(default=2, ge=1, le=10)
+    show_out_of_stock_products: StrictBool | None = None
     require_channel_join: StrictBool = False
     restock_notifications: StrictBool = False
     broadcast_mirroring: StrictBool = False
@@ -725,6 +743,8 @@ class ProductForm(BaseModel):
     sort_order: StrictInt = Field(default=0, ge=0, le=2**31 - 1)
     pricing_mode: Literal["manual", "markup"] | None = None
     stock_quantity: StrictInt | None = Field(default=None, ge=0, le=2**31 - 1)
+    fulfillment_mode: Literal["manual", "inventory", "unconfigured", "supplier"] | None = None
+    unit_cost_vnd: StrictInt | None = Field(default=None, ge=0, le=2**63 - 1)
 
     @field_validator("name_vi", "name_en")
     @classmethod
@@ -744,6 +764,8 @@ class ProductView(ProductForm):
     category_name_vi: str
     category_is_visible: bool
     pricing_mode: Literal["manual", "markup"] = "manual"
+    fulfillment_mode: Literal["manual", "inventory", "unconfigured", "supplier"] = "unconfigured"
+    unit_cost_vnd: int | None = None
     source_id: int | None = None
     source_name: str | None = None
     external_product_id: str | None = None
@@ -1044,6 +1066,8 @@ def _bot_config_view(snapshot: BotConfigSnapshot, cipher: SecretCipher) -> BotCo
             auto_sync_catalog=cfg.auto_sync_catalog,
             catalog_category_rows=cfg.catalog_category_rows,
             catalog_category_columns=cfg.catalog_category_columns,
+            category_colors=cfg.category_colors,
+            show_out_of_stock_products=cfg.show_out_of_stock_products,
             require_channel_join=cfg.require_channel_join,
             restock_notifications=cfg.restock_notifications,
             broadcast_mirroring=cfg.broadcast_mirroring,
@@ -1083,6 +1107,11 @@ def _product_view(row: ProductAdminRow) -> ProductView:
     pricing_mode: Literal["manual", "markup"] = (
         "markup" if product.pricing_mode == "markup" else "manual"
     )
+    fulfillment_mode: Literal["manual", "inventory", "unconfigured", "supplier"] = (
+        product.fulfillment_mode
+        if product.fulfillment_mode in {"manual", "inventory", "unconfigured", "supplier"}
+        else "unconfigured"
+    )
     return ProductView(
         id=product.id,
         category_id=product.category_id,
@@ -1097,6 +1126,8 @@ def _product_view(row: ProductAdminRow) -> ProductView:
         category_name_vi=row.category_name_vi,
         category_is_visible=row.category_is_visible,
         pricing_mode=pricing_mode,
+        fulfillment_mode=fulfillment_mode,
+        unit_cost_vnd=product.unit_cost_vnd,
         stock_quantity=product.stock_quantity,
         source_id=product.source_id,
         source_name=row.source_name,
@@ -1153,6 +1184,10 @@ async def save_product(
     )
     if status == ProductSaveStatus.CATEGORY_NOT_FOUND:
         raise HTTPException(404, detail="category_not_found")
+    if status == ProductSaveStatus.FULFILLMENT_LOCKED:
+        raise HTTPException(409, detail="product_fulfillment_locked")
+    if status == ProductSaveStatus.INVALID_FULFILLMENT_MODE:
+        raise HTTPException(422, detail="invalid_fulfillment_mode")
     if status == ProductSaveStatus.NOT_FOUND or product_id is None:
         raise HTTPException(404, detail="product_not_found")
     row = await catalog.get_admin_product(product_id)
@@ -1169,8 +1204,14 @@ def create_app(
     bot_factory: Callable[[str], Bot] | None = None,
     webhook_base_url: str | None = None,
     supplier_adapter_factory: SupplierAdapterFactory | None = None,
+    enable_store_worker: bool = False,
 ) -> FastAPI:
     verifier = token_verifier or default_token_verifier
+    resolved_webhook_url = (
+        (webhook_base_url.strip().rstrip("/") or None)
+        if webhook_base_url is not None
+        else load_webhook_base_url()
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -1184,9 +1225,11 @@ def create_app(
                 owner_telegram_id=settings.owner_id,
             )
             sessions_repo = AdminSessionRepository(sessions)
+            app.state.sessions = sessions
             app.state.platform = platform
             app.state.sessions_repo = sessions_repo
             app.state.cipher = SecretCipher(settings.encryption_key)
+            app.state.inventory_hmac_key = derive_inventory_hmac_key(settings.encryption_key)
             app.state.admin_auth = AdminAuth(platform, sessions_repo, settings.encryption_key)
             app.state.catalog = CatalogRepository(sessions)
             app.state.bot_config = BotConfigRepository(sessions)
@@ -1197,11 +1240,6 @@ def create_app(
                 adapter_factory=supplier_adapter_factory or default_supplier_adapter_factory,
             )
             app.state.token_verifier = verifier
-            resolved_webhook_url = (
-                (webhook_base_url.strip().rstrip("/") or None)
-                if webhook_base_url is not None
-                else load_webhook_base_url()
-            )
             bot_runtime = BotRuntimeManager(
                 sessions,
                 app.state.cipher,
@@ -1209,14 +1247,29 @@ def create_app(
                 bot_factory=bot_factory or Bot,
             )
             app.state.bot_runtime = bot_runtime
+            store_worker = StoreJobWorker(sessions)
+            app.state.store_worker = store_worker
             menu_retry = None
             if bot_runtime.webhook_base_url:
                 menu_retry = asyncio.create_task(
                     bot_runtime.run_menu_reconciliation(), name="telebot-menu-sync"
                 )
+            if enable_store_worker:
+                register_store_job_handlers(
+                    store_worker,
+                    sessions,
+                    app.state.cipher,
+                    telegram_sender=RuntimeTelegramSender(
+                        runtime_manager=bot_runtime,
+                        session_factory=sessions,
+                    ),
+                    supplier_adapter_factory=supplier_adapter_factory,
+                )
+                store_worker.start()
             try:
                 yield
             finally:
+                await store_worker.stop()
                 if menu_retry is not None:
                     menu_retry.cancel()
                     with suppress(asyncio.CancelledError):
@@ -1225,12 +1278,24 @@ def create_app(
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     install_menu_routes(app, PREFIX, resolve_active_bot)
+    install_banking_routes(
+        app,
+        PREFIX,
+        resolve_active_bot,
+        public_webhook_base_url=resolved_webhook_url,
+        resolve_session=require_session,
+    )
+    install_store_routes(app, PREFIX, resolve_active_bot, resolve_session=require_session)
+    install_wallet_routes(app, PREFIX, resolve_active_bot, resolve_session=require_session)
+    install_order_routes(app, PREFIX, resolve_active_bot, resolve_session=require_session)
+    install_inventory_routes(app, PREFIX, resolve_active_bot, resolve_session=require_session)
 
     @app.middleware("http")
     async def protect_writes(request: Request, call_next) -> Response:
         if (
             request.method not in {"GET", "HEAD", "OPTIONS"}
             and not request.url.path.startswith("/webhooks/telegram/")
+            and not request.url.path.startswith("/webhooks/bank/sepay/")
             and request.headers.get("origin") not in settings.allowed_origins
         ):
             return JSONResponse(
@@ -1242,7 +1307,7 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def invalid_input(_request: Request, _error: RequestValidationError) -> JSONResponse:
-        return JSONResponse({"detail": "invalid_input"}, 422)
+        return JSONResponse({"detail": "invalid_input"}, 422, headers={"Cache-Control": "no-store"})
 
     @app.post("/webhooks/telegram/{bot_id}")
     async def telegram_webhook(
@@ -1503,12 +1568,16 @@ def create_app(
     ) -> Response:
         scope_tenant_id = _tenant_scope(session)
         if bot_id != 1:
+            if await platform.bot_has_store_data(bot_id, tenant_id=scope_tenant_id):
+                raise HTTPException(409, detail="bot_has_store_data")
             await bot_runtime.retire_bot_webhook(bot_id, tenant_id=scope_tenant_id)
         result = await platform.delete_bot(bot_id, tenant_id=scope_tenant_id)
         if result == BotDeleteStatus.NOT_FOUND:
             raise HTTPException(404, detail="bot_not_found")
         if result == BotDeleteStatus.PROTECTED:
             raise HTTPException(409, detail="protected_bot")
+        if result == BotDeleteStatus.HAS_STORE_DATA:
+            raise HTTPException(409, detail="bot_has_store_data")
         await bot_runtime.close_bot(bot_id)
         return Response(status_code=204)
 
@@ -1569,6 +1638,8 @@ def create_app(
             auto_sync_catalog=form.auto_sync_catalog,
             catalog_category_rows=form.catalog_category_rows,
             catalog_category_columns=form.catalog_category_columns,
+            category_colors=form.category_colors,
+            show_out_of_stock_products=form.show_out_of_stock_products,
             require_channel_join=form.require_channel_join,
             restock_notifications=form.restock_notifications,
             broadcast_mirroring=form.broadcast_mirroring,
@@ -1710,6 +1781,8 @@ def create_app(
             raise HTTPException(404, detail="bot_not_found")
         if result == SupplierSourceResultStatus.SOURCE_NOT_FOUND:
             raise HTTPException(404, detail="source_not_found")
+        if result == SupplierSourceResultStatus.SOURCE_IN_USE:
+            raise HTTPException(409, detail="supplier_source_in_use")
         return Response(status_code=204)
 
     @app.post(f"{PREFIX}/bots/{{bot_id}}/sources/{{source_id}}/test")
@@ -2030,6 +2103,8 @@ def create_app(
             raise HTTPException(404, detail="category_not_found")
         if result == CategoryDeleteResult.HAS_PRODUCTS:
             raise HTTPException(409, detail="category_has_products")
+        if result == CategoryDeleteResult.HAS_STORE_DATA:
+            raise HTTPException(409, detail="category_has_store_data")
         return Response(status_code=204)
 
     @app.put(f"{PREFIX}/categories/{{category_id}}")
@@ -2080,6 +2155,8 @@ def create_app(
             raise HTTPException(404, detail="category_not_found")
         if result == CategoryDeleteResult.HAS_PRODUCTS:
             raise HTTPException(409, detail="category_has_products")
+        if result == CategoryDeleteResult.HAS_STORE_DATA:
+            raise HTTPException(409, detail="category_has_store_data")
         return Response(status_code=204)
 
     @app.get(f"{PREFIX}/products")
@@ -2127,6 +2204,9 @@ def create_app(
             pricing_mode=form.pricing_mode,
             stock_quantity=form.stock_quantity,
             update_stock="stock_quantity" in form.model_fields_set,
+            fulfillment_mode=form.fulfillment_mode,
+            unit_cost_vnd=form.unit_cost_vnd,
+            update_unit_cost="unit_cost_vnd" in form.model_fields_set,
         )
         return await save_product(catalog.for_bot(active_bot.id), session, change)
 
@@ -2161,13 +2241,15 @@ def create_app(
     async def bulk_delete_products(
         form: ProductIdsForm, session: Session, active_bot: ActiveBot, catalog: Catalog
     ) -> Response:
-        deleted = await catalog.for_bot(active_bot.id).delete_products(
+        result = await catalog.for_bot(active_bot.id).delete_products(
             form.product_ids,
             actor_telegram_id=session.telegram_user_id,
             actor_user_id=session.user_id,
         )
-        if not deleted:
+        if result == ProductDeleteResult.NOT_FOUND:
             raise HTTPException(404, detail="product_not_found")
+        if result == ProductDeleteResult.HAS_STORE_DATA:
+            raise HTTPException(409, detail="product_has_store_data")
         return Response(status_code=204)
 
     @app.put(f"{PREFIX}/products/{{product_id}}")
@@ -2191,6 +2273,9 @@ def create_app(
             pricing_mode=form.pricing_mode,
             stock_quantity=form.stock_quantity,
             update_stock="stock_quantity" in form.model_fields_set,
+            fulfillment_mode=form.fulfillment_mode,
+            unit_cost_vnd=form.unit_cost_vnd,
+            update_unit_cost="unit_cost_vnd" in form.model_fields_set,
         )
         return await save_product(catalog.for_bot(active_bot.id), session, change)
 
@@ -2222,13 +2307,15 @@ def create_app(
     async def delete_product(
         product_id: ProductId, session: Session, active_bot: ActiveBot, catalog: Catalog
     ) -> Response:
-        deleted = await catalog.for_bot(active_bot.id).delete_product(
+        result = await catalog.for_bot(active_bot.id).delete_product(
             product_id,
             actor_telegram_id=session.telegram_user_id,
             actor_user_id=session.user_id,
         )
-        if not deleted:
+        if result == ProductDeleteResult.NOT_FOUND:
             raise HTTPException(404, detail="product_not_found")
+        if result == ProductDeleteResult.HAS_STORE_DATA:
+            raise HTTPException(409, detail="product_has_store_data")
         return Response(status_code=204)
 
     return app

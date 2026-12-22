@@ -111,6 +111,19 @@ def product_stock_quantity(value: int | str) -> int:
     )
 
 
+FULFILLMENT_MODES: frozenset[str] = frozenset({"manual", "inventory", "unconfigured", "supplier"})
+
+
+def product_unit_cost_vnd(value: int | str) -> int:
+    return _bounded_int(
+        value,
+        minimum=0,
+        maximum=2**63 - 1,
+        max_digits=19,
+        error_message="Invalid unit cost",
+    )
+
+
 class CategoryValues(TypedDict, total=False):
     name_vi: str
     name_en: str
@@ -129,6 +142,8 @@ class ProductValues(TypedDict, total=False):
     is_visible: bool
     pricing_mode: str
     stock_quantity: int | None
+    fulfillment_mode: str
+    unit_cost_vnd: int | None
 
 
 @dataclass(frozen=True)
@@ -169,6 +184,9 @@ class ProductChange:
     pricing_mode: str | None = None
     stock_quantity: int | None = None
     update_stock: bool = False
+    fulfillment_mode: str | None = None
+    unit_cost_vnd: int | None = None
+    update_unit_cost: bool = False
 
     def values(self) -> ProductValues:
         if self.operation in {ProductOperation.CREATE, ProductOperation.EDIT}:
@@ -196,6 +214,16 @@ class ProductChange:
                     None
                     if self.stock_quantity is None
                     else product_stock_quantity(self.stock_quantity)
+                )
+            if self.fulfillment_mode is not None:
+                if self.fulfillment_mode not in FULFILLMENT_MODES:
+                    raise ValueError("Invalid fulfillment mode")
+                values["fulfillment_mode"] = self.fulfillment_mode
+            if self.update_unit_cost:
+                values["unit_cost_vnd"] = (
+                    None
+                    if self.unit_cost_vnd is None
+                    else product_unit_cost_vnd(self.unit_cost_vnd)
                 )
             return values
         if self.operation == ProductOperation.REORDER:

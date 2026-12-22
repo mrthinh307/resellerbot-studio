@@ -10,6 +10,24 @@ class MenuModel(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", str_strip_whitespace=True)
 
 
+CategoryColor = Literal["default", "success", "danger", "primary"]
+
+
+class CategoryColors(MenuModel, frozen=True):
+    enabled: bool = True
+    in_stock: CategoryColor = "success"
+    out_of_stock: CategoryColor = "danger"
+    empty: CategoryColor = "default"
+
+    def style(self, available: bool | None) -> str | None:
+        if not self.enabled:
+            return None
+        color = self.empty
+        if available is not None:
+            color = self.in_stock if available else self.out_of_stock
+        return None if color == "default" else color
+
+
 class LocalizedText(MenuModel):
     vi: str = Field(default="", max_length=4096)
     en: str = Field(default="", max_length=4096)

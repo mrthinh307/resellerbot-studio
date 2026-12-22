@@ -23,6 +23,20 @@ Chọn đúng bot ở thanh bên rồi mở **Cấu hình Bot → Menu bot**. T�
 
 Mỗi bàn phím có tối đa 30 nút, mỗi hàng tối đa 4 nút. Nhãn dài 1–64 ký tự, tránh bắt đầu bằng dấu `/`. Telegram gửi nhãn nút nhanh dưới dạng văn bản nên các nút nhanh cần nhãn khác nhau trong từng ngôn ngữ. Nếu ẩn hoặc xóa danh mục, bot bỏ qua nút liên quan. Hãy chọn lại danh mục công khai hoặc bỏ nút trước lần xuất bản tiếp theo.
 
+## Nút sản phẩm trên Telegram
+
+Trong chat riêng, nhấn **Mua ngay** trên thông báo nhập kho hoặc chọn sản phẩm trong danh mục đều mở cùng một thẻ chi tiết. Sau phần mô tả, bot yêu cầu nhập số lượng, email nhận slot hoặc danh sách tài khoản tùy sản phẩm. Khách gửi trực tiếp trong chat, kiểm tra đơn rồi chọn cách thanh toán. Dùng `/cancel` để hủy.
+
+Trong tab **Sản phẩm**, công tắc **Hiển thị sản phẩm hết hàng trên Telegram** áp dụng riêng cho bot đang chọn. Khi tắt, sản phẩm có tồn kho bằng 0 được ẩn khỏi danh sách và nút sản phẩm cũ không mở chi tiết. Bảng quản trị vẫn hiển thị sản phẩm để bạn cập nhật kho. Sản phẩm không giới hạn số lượng vẫn xuất hiện.
+
+Trong **Danh mục → Bố cục Telegram**, bật **Tô màu theo tồn kho** để chọn màu mặc định, xanh lá, đỏ hoặc xanh dương riêng cho từng trạng thái. Xem trước rồi nhấn **Lưu bố cục**. Tắt công tắc để dùng màu mặc định của Telegram mà vẫn giữ lựa chọn của bot.
+
+Theo cấu hình ban đầu, nút danh mục màu xanh khi còn ít nhất một sản phẩm công khai có hàng hoặc không giới hạn số lượng. Nút màu đỏ khi tất cả sản phẩm công khai đều hết hàng. Danh mục trống giữ màu mặc định. Nhấn **Cập nhật sản phẩm** để xem lại màu theo tồn kho mới nhất.
+
+Mỗi sản phẩm chiếm một hàng. Ví dụ, trong danh mục **🎬 Giải trí**, khách thấy `🎬 Gói 30 ngày | 96k | 📦 2`. Bot dùng emoji đầu tên danh mục nếu tên sản phẩm chưa có emoji riêng. Khi hết hàng, nút hiện `❌ Gói 30 ngày | 96k | 📦 0`. Sản phẩm không theo dõi tồn kho chỉ hiện tên và giá.
+
+Giá trên nút là giá bán của shop. Ví dụ, 50.500 VND hiển thị thành `50,5k`. Khi dùng USD, nút hiển thị giá quy đổi. Bot gửi đầy đủ tên sản phẩm, nhưng Telegram có thể rút gọn dòng dài theo chiều rộng màn hình. Nhấn vào nút để xem tên và giá đầy đủ.
+
 ## Sau khi xuất bản
 
 - Gửi `/start` để nhận bàn phím mới hoặc gỡ bàn phím cũ. Nếu bấm nút thuộc phiên bản cũ, mở lại menu trước khi chọn. Nút URL trên các tin nhắn đã gửi vẫn trỏ đến liên kết ban đầu.

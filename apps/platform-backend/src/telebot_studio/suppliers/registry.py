@@ -32,6 +32,11 @@ def default_supplier_adapter_factory(
     raise SupplierUnsupportedError(f"Unsupported supplier provider: {provider_type}")
 
 
+def provider_supports_purchase(provider_type: str) -> bool:
+    """Return True only for supplier providers with a verified purchase contract."""
+    return provider_type == "canboso_v2"
+
+
 def candidate_providers_for_detection(api_url: str, api_key: str) -> list[str]:
     """Order candidate supplier providers using URL and API key heuristics."""
     lowered_url = api_url.lower()

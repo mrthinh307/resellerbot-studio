@@ -14,6 +14,8 @@ from telebot_studio.bot.localization import channel_gate_text
 from telebot_studio.bot.messages import edit_screen
 from telebot_studio.db.catalog import CatalogRepository
 from telebot_studio.db.user_preferences import UserRepository
+from telebot_studio.security.secrets import SecretCipher
+from telebot_studio.store.scope import StoreScope
 from telebot_studio.user_language import SUPPORTED_LANGUAGES, LanguagePreferences
 
 logger = logging.getLogger(__name__)
@@ -32,6 +34,7 @@ class BotContextMiddleware(BaseMiddleware):
         context_loader: BotContextProvider,
         *,
         session_factory: async_sessionmaker[AsyncSession] | None = None,
+        cipher: SecretCipher | None = None,
         bot_id_resolver: Callable[[Bot], int | None] | None = None,
         default_bot_id: int = 1,
         banner_cache: BannerFileIdCache | None = None,
@@ -40,6 +43,7 @@ class BotContextMiddleware(BaseMiddleware):
     ) -> None:
         self._context_loader = context_loader
         self._session_factory = session_factory
+        self._cipher = cipher
         self._bot_id_resolver = bot_id_resolver
         self._default_bot_id = default_bot_id
         self._banner_cache = banner_cache
@@ -75,6 +79,25 @@ class BotContextMiddleware(BaseMiddleware):
             data["catalog"] = self._catalog_override
         elif self._session_factory is not None:
             data["catalog"] = CatalogRepository(self._session_factory, bot_id=ctx.bot_id)
+        if self._session_factory is not None:
+            data["session_factory"] = self._session_factory
+            if self._cipher is not None:
+                data["cipher"] = self._cipher
+            from_user = getattr(event, "from_user", None)
+            if (
+                from_user is not None
+                and isinstance(from_user.id, int)
+                and not isinstance(from_user.id, bool)
+                and from_user.id > 0
+                and ctx.bot_id > 0
+                and ctx.tenant_id > 0
+            ):
+                data["store_scope"] = StoreScope(
+                    bot_id=ctx.bot_id,
+                    tenant_id=ctx.tenant_id,
+                    actor_kind="customer",
+                    actor_id=str(from_user.id),
+                )
         return await handler(event, data)
 
 

@@ -54,6 +54,7 @@ type ProductTableProps = {
   reordering: boolean
   showVietnamese: boolean
   showCategory: boolean
+  showFulfillment?: boolean
   showPrice: boolean
   showStatus: boolean
   showDisplayOrder: boolean
@@ -183,6 +184,7 @@ function DraggableProductRow({
   reordering,
   showVietnamese,
   showCategory,
+  showFulfillment = true,
   showPrice,
   showStatus,
   showDisplayOrder,
@@ -198,6 +200,7 @@ function DraggableProductRow({
   reordering: boolean
   showVietnamese: boolean
   showCategory: boolean
+  showFulfillment?: boolean
   showPrice: boolean
   showStatus: boolean
   showDisplayOrder: boolean
@@ -284,6 +287,30 @@ function DraggableProductRow({
           </Badge>
         </TableCell>
       )}
+      {showFulfillment && (
+        <TableCell>
+          {(() => {
+            const mode = product.fulfillment_mode ?? (product.source_id != null ? "supplier" : "unconfigured")
+            if (mode === "supplier") {
+              return <Badge variant="secondary">{t("products.fulfillment.supplier")}</Badge>
+            }
+            if (mode === "inventory") {
+              return <Badge variant="outline">{t("products.fulfillment.inventory")}</Badge>
+            }
+            if (mode === "manual") {
+              return <Badge variant="outline">{t("products.fulfillment.manual")}</Badge>
+            }
+            return (
+              <Badge
+                variant="outline"
+                className="border-amber-500/50 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+              >
+                {t("products.fulfillment.unconfigured")}
+              </Badge>
+            )
+          })()}
+        </TableCell>
+      )}
       {showPrice && (
         <TableCell className="text-right tabular-nums whitespace-nowrap">
           <div className="flex flex-col items-end gap-0.5">
@@ -361,6 +388,7 @@ export function ProductTable({
   reordering,
   showVietnamese,
   showCategory,
+  showFulfillment = true,
   showPrice,
   showStatus,
   showDisplayOrder,
@@ -393,6 +421,7 @@ export function ProductTable({
     4 +
     Number(showVietnamese) +
     Number(showCategory) +
+    Number(showFulfillment) +
     Number(showPrice) +
     Number(showStatus) +
     Number(showDisplayOrder)
@@ -435,6 +464,7 @@ export function ProductTable({
               <TableHead>{t("products.name")}</TableHead>
               {showVietnamese && <TableHead>{t("products.vietnamese")}</TableHead>}
               {showCategory && <TableHead className="w-px sm:w-44">{t("products.category")}</TableHead>}
+              {showFulfillment && <TableHead className="w-px sm:w-32">{t("products.fulfillmentColumn")}</TableHead>}
               {showPrice && (
                 <TableHead className="w-px sm:w-32">
                   <div className="w-full text-right">{t("products.price")}</div>
@@ -469,6 +499,7 @@ export function ProductTable({
                     reordering={reordering}
                     showVietnamese={showVietnamese}
                     showCategory={showCategory}
+                    showFulfillment={showFulfillment}
                     showPrice={showPrice}
                     showStatus={showStatus}
                     showDisplayOrder={showDisplayOrder}

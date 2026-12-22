@@ -5,9 +5,17 @@ import { useRouter } from "next/navigation"
 import { toast } from "sonner"
 
 import { AdminNotice } from "@/components/admin-notice"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import {
   Sheet,
   SheetContent,
@@ -16,6 +24,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
+import { Switch } from "@/components/ui/switch"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
   AdminApiError,
@@ -23,9 +32,31 @@ import {
   adminRequestForBot,
   jsonRequest,
   type BotConfigResponse,
+  type CategoryColor,
+  type CategoryColors,
   type BotConfigUpdatePayload,
 } from "@/lib/admin-api"
 import { useLocale } from "@/components/locale-provider"
+
+const states = [
+  ["in_stock", "categories.inStock"],
+  ["out_of_stock", "categories.soldOut"],
+  ["empty", "categories.emptyCategory"],
+] as const
+
+const choices = [
+  ["default", "categories.colorDefault"],
+  ["success", "categories.colorGreen"],
+  ["danger", "categories.colorRed"],
+  ["primary", "categories.colorBlue"],
+] as const
+
+const previewColors: Record<CategoryColor, { backgroundColor: string; color: string }> = {
+  default: { backgroundColor: "var(--secondary)", color: "var(--secondary-foreground)" },
+  success: { backgroundColor: "#047857", color: "#fff" },
+  danger: { backgroundColor: "#b91c1c", color: "#fff" },
+  primary: { backgroundColor: "#1d4ed8", color: "#fff" },
+}
 
 export function CategoryGridSettingsSheet({
   botId,
@@ -36,6 +67,7 @@ export function CategoryGridSettingsSheet({
 }) {
   const { t } = useLocale()
   const router = useRouter()
+  const [colors, setColors] = useState<CategoryColors | null>(null)
   const [rows, setRows] = useState("")
   const [columns, setColumns] = useState("")
   const [loading, setLoading] = useState(true)
@@ -54,6 +86,7 @@ export function CategoryGridSettingsSheet({
           { signal: controller.signal },
         )
         if (controller.signal.aborted) return
+        setColors(config.settings.category_colors)
         setRows(String(config.settings.catalog_category_rows))
         setColumns(String(config.settings.catalog_category_columns))
       } catch (failure) {
@@ -120,6 +153,7 @@ export function CategoryGridSettingsSheet({
         owner_telegram_id: latest.owner_telegram_id,
         catalog_category_rows: rowCount,
         catalog_category_columns: columnCount,
+        category_colors: colors ?? undefined,
       }
       const saved = await adminRequestForBot<BotConfigResponse>(
         botId,
@@ -172,46 +206,114 @@ export function CategoryGridSettingsSheet({
               <Skeleton className="h-14 w-full" />
             </div>
           ) : rows.length > 0 ? (
-            <FieldGroup className="mt-4">
-              <Field>
-                <FieldLabel htmlFor="catalog-category-rows">{t("categories.gridRows")}</FieldLabel>
-                <Input
-                  id="catalog-category-rows"
-                  type="number"
-                  inputMode="numeric"
-                  aria-describedby="category-grid-help"
-                  min={1}
-                  max={100}
-                  step={1}
-                  disabled={saving}
-                  value={rows}
-                  onChange={(event) => setRows(event.target.value)}
-                />
-              </Field>
+            <FieldGroup className="gap-4">
+              <div className="grid grid-cols-2 gap-4">
+                <Field>
+                  <FieldLabel htmlFor="catalog-category-rows">{t("categories.gridRows")}</FieldLabel>
+                  <Input
+                    id="catalog-category-rows"
+                    type="number"
+                    inputMode="numeric"
+                    aria-describedby="category-grid-help"
+                    min={1}
+                    max={100}
+                    step={1}
+                    disabled={saving}
+                    value={rows}
+                    onChange={(event) => setRows(event.target.value)}
+                  />
+                </Field>
 
-              <Field>
-                <FieldLabel htmlFor="catalog-category-columns">
-                  {t("categories.gridColumns")}
-                </FieldLabel>
-                <Input
-                  id="catalog-category-columns"
-                  type="number"
-                  inputMode="numeric"
-                  aria-describedby="category-grid-help"
-                  min={1}
-                  max={10}
-                  step={1}
-                  disabled={saving}
-                  value={columns}
-                  onChange={(event) => setColumns(event.target.value)}
-                />
-              </Field>
+                <Field>
+                  <FieldLabel htmlFor="catalog-category-columns">
+                    {t("categories.gridColumns")}
+                  </FieldLabel>
+                  <Input
+                    id="catalog-category-columns"
+                    type="number"
+                    inputMode="numeric"
+                    aria-describedby="category-grid-help"
+                    min={1}
+                    max={10}
+                    step={1}
+                    disabled={saving}
+                    value={columns}
+                    onChange={(event) => setColumns(event.target.value)}
+                  />
+                </Field>
+              </div>
               <FieldDescription id="category-grid-help">{t("categories.gridHelp")}</FieldDescription>
+              {colors && (
+                <section className="space-y-3 border-t pt-4">
+                  <Field orientation="horizontal" className="justify-between">
+                    <FieldLabel htmlFor="category-colors">{t("categories.stockColors")}</FieldLabel>
+                    <Switch
+                      id="category-colors"
+                      checked={colors.enabled}
+                      disabled={saving}
+                      onCheckedChange={(enabled) => setColors({ ...colors, enabled })}
+                    />
+                  </Field>
+                  {colors.enabled && (
+                    <>
+                      <FieldDescription>{t("categories.colorHelp")}</FieldDescription>
+                      {states.map(([key, label]) => (
+                        <Field key={key} orientation="horizontal" className="items-center justify-between gap-3">
+                          <FieldLabel htmlFor={`category-color-${key}`} className="min-w-0">
+                            {t(label)}
+                          </FieldLabel>
+                          <Select
+                            value={colors[key]}
+                            disabled={saving}
+                            onValueChange={(value) => {
+                              if (value !== null) {
+                                setColors({ ...colors, [key]: value as CategoryColor })
+                              }
+                            }}
+                          >
+                            <SelectTrigger id={`category-color-${key}`} className="w-36 shrink-0">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent align="end">
+                              <SelectGroup>
+                                {choices.map(([value, title]) => (
+                                  <SelectItem key={value} value={value}>
+                                    {t(title)}
+                                  </SelectItem>
+                                ))}
+                              </SelectGroup>
+                            </SelectContent>
+                          </Select>
+                        </Field>
+                      ))}
+                    </>
+                  )}
+                  <figure className="space-y-2 pt-1">
+                    <figcaption className="text-sm font-medium">{t("categories.colorPreview")}</figcaption>
+                    <div className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-2">
+                      {states.map(([key, label]) => (
+                        <span
+                          key={key}
+                          aria-hidden="true"
+                          className={buttonVariants({
+                            variant: "secondary",
+                            className:
+                              "h-auto min-h-10 w-full min-w-0 cursor-default whitespace-normal px-2 py-2 text-center text-xs leading-tight",
+                          })}
+                          style={previewColors[colors.enabled ? colors[key] : "default"]}
+                        >
+                          {t(label)}
+                        </span>
+                      ))}
+                    </div>
+                  </figure>
+                </section>
+              )}
             </FieldGroup>
           ) : null}
         </div>
 
-        <SheetFooter className="border-t">
+        <SheetFooter className="grid grid-cols-2 border-t">
           <Button
             type="button"
             variant="outline"

@@ -16,6 +16,7 @@ from telebot_studio.db.catalog import CatalogRepository
 from telebot_studio.db.engine import database_engine
 from telebot_studio.db.migrations import upgrade_database
 from telebot_studio.db.models import CatalogCategory, CatalogProduct
+from telebot_studio.menu.schemas import CategoryColors
 from telebot_studio.user_language import LanguagePreferences
 
 
@@ -96,6 +97,8 @@ class CatalogFlowTests(IsolatedAsyncioTestCase):
     async def test_browses_from_category_to_detail_and_back(self) -> None:
         categories = await self.new_message("menu:shop")
         category_button = self.button(categories, "Giấy phép")
+        self.assertEqual(category_button.style, "success")
+        self.assertIsNone(self.button(categories, "Tài nguyên").style)
         self.assertNotIn("Danh mục ẩn", self.labels(categories))
         self.assertEqual(
             self.labels(categories), ["Giấy phép", "Tài nguyên", "🔄 Cập nhật sản phẩm"]
@@ -104,17 +107,42 @@ class CatalogFlowTests(IsolatedAsyncioTestCase):
         self.assertEqual(refreshed.reply_markup, categories.reply_markup)
 
         products = await self.screen(category_button.callback_data)
-        product_button = self.button(products, "Mã dùng thử · 125.000 VND")
-        self.assertNotIn("Sản phẩm ẩn · 50.000 VND", self.labels(products))
+        product_button = self.button(products, "Mã dùng thử | 125k")
+        self.assertNotIn("Sản phẩm ẩn | 50k", self.labels(products))
 
         self.assertEqual(self.labels(products)[-2:], ["⬅️ Danh mục", "🔄 Cập nhật sản phẩm"])
 
         detail = await self.new_message(product_button.callback_data)
-        self.assertIn("Giá niêm yết: 125.000 VND", detail.text)
+        self.assertIn("Giá: 125.000 VND", detail.text)
         self.assertIn("Kích hoạt bằng mã.", detail.text)
         self.assertIsNone(detail.reply_markup)
         back = await self.screen(self.button(products, "⬅️ Danh mục").callback_data)
         self.assertEqual(back.reply_markup, categories.reply_markup)
+
+    async def test_category_colors_follow_visible_stock_and_bot_settings(self) -> None:
+        async with self.sessions.begin() as session:
+            product = await session.get(CatalogProduct, 1)
+            product.stock_quantity = 0
+
+        for enabled in (True, False):
+            colors = CategoryColors(enabled=enabled, out_of_stock="primary", empty="danger")
+            self.dispatcher = create_dispatcher(
+                self.users,
+                CatalogRepository(self.sessions),
+                bot_context=BotContext(category_colors=colors),
+            )
+            screen = await self.new_message("menu:shop")
+            self.assertEqual(self.button(screen, "Giấy phép").style, "primary" if enabled else None)
+            self.assertEqual(self.button(screen, "Tài nguyên").style, "danger" if enabled else None)
+            refresh = self.button(screen, "🔄 Cập nhật sản phẩm")
+            self.assertIsNone(refresh.style)
+            if enabled:
+                async with self.sessions.begin() as session:
+                    other = await session.get(CatalogProduct, 2)
+                    other.is_visible = True
+                    other.stock_quantity = 1
+                updated = await self.screen(refresh.callback_data)
+                self.assertEqual(self.button(updated, "Giấy phép").style, "success")
 
     async def test_refresh_rereads_english_catalog_and_empty_category(self) -> None:
         self.users.get_language.return_value = "en"
@@ -134,7 +162,7 @@ class CatalogFlowTests(IsolatedAsyncioTestCase):
                 )
             )
         refreshed = await self.screen(self.button(empty, "🔄 Refresh products").callback_data)
-        self.assertIn("Sample guide · 80,000 VND", self.labels(refreshed))
+        self.assertIn("Sample guide | $3.20", self.labels(refreshed))
 
     async def test_next_page_and_back_keep_catalog_position(self) -> None:
         async with self.sessions.begin() as session:

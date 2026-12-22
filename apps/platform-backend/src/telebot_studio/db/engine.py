@@ -22,17 +22,33 @@ async def database_engine(
         )
     else:
         engine = create_async_engine(clean_url)
-        if clean_url.get_backend_name() == "sqlite" and sqlite_foreign_keys:
-            event.listen(engine.sync_engine, "connect", _enable_sqlite_foreign_keys)
+        if clean_url.get_backend_name() == "sqlite":
+            event.listen(
+                engine.sync_engine, "connect", _configure_sqlite_connection(sqlite_foreign_keys)
+            )
+            event.listen(engine.sync_engine, "begin", _begin_sqlite_transaction)
     try:
         yield engine
     finally:
         await engine.dispose()
 
 
-def _enable_sqlite_foreign_keys(connection, _connection_record) -> None:
-    cursor = connection.cursor()
-    try:
-        cursor.execute("PRAGMA foreign_keys=ON")
-    finally:
-        cursor.close()
+def _configure_sqlite_connection(foreign_keys: bool):
+    def _on_connect(connection, _connection_record) -> None:
+        # Disable pysqlite's implicit transaction handling so SAVEPOINTs roll back with outer txs.
+        connection.isolation_level = None
+        cursor = connection.cursor()
+        try:
+            cursor.execute("PRAGMA busy_timeout=30000")
+            if foreign_keys:
+                cursor.execute("PRAGMA foreign_keys=ON")
+        finally:
+            cursor.close()
+
+    return _on_connect
+
+
+def _begin_sqlite_transaction(connection) -> None:
+    if connection.get_execution_options().get("isolation_level") == "AUTOCOMMIT":
+        return
+    connection.exec_driver_sql("BEGIN")

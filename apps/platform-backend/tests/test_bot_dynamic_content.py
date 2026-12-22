@@ -228,6 +228,7 @@ class BotContextUnitTests(IsolatedAsyncioTestCase):
                     show_api_key_button=False,
                     catalog_category_rows=3,
                     catalog_category_columns=4,
+                    category_colors={"in_stock": "primary", "empty": "danger"},
                     completion_templates={},
                 )
             )
@@ -243,6 +244,8 @@ class BotContextUnitTests(IsolatedAsyncioTestCase):
         self.assertFalse(ctx1.show_api_key_button)
         self.assertEqual(ctx1.catalog_category_rows, 3)
         self.assertEqual(ctx1.catalog_category_columns, 4)
+        self.assertEqual(ctx1.category_colors.style(True), "primary")
+        self.assertEqual(ctx1.category_colors.style(None), "danger")
 
         ctx2 = await loader.load_bot_context(bot_no_settings_id)
         self.assertIsNotNone(ctx2)
@@ -251,6 +254,8 @@ class BotContextUnitTests(IsolatedAsyncioTestCase):
         self.assertEqual(ctx2.enabled_modules, ())
         self.assertEqual(ctx2.catalog_category_rows, 4)
         self.assertEqual(ctx2.catalog_category_columns, 2)
+        self.assertEqual(ctx2.category_colors.style(True), "success")
+        self.assertIsNone(ctx2.category_colors.style(None))
 
         self.assertIsNone(await loader.load_bot_context(9999))
 

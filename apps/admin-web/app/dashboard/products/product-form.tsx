@@ -7,13 +7,22 @@ import { AdminNotice } from "@/components/admin-notice"
 import { insertEmojiAtSelection, TelegramEmojiPicker } from "@/components/telegram-emoji-picker"
 import { useCurrency } from "@/components/currency-provider"
 import { useLocale } from "@/components/locale-provider"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Textarea } from "@/components/ui/textarea"
-import { AdminApiError, adminErrorText, adminRequestForBot, formatVnd, jsonRequest, type ProductPricingMode } from "@/lib/admin-api"
+import {
+  AdminApiError,
+  adminErrorText,
+  adminRequestForBot,
+  formatVnd,
+  jsonRequest,
+  type ProductFulfillmentMode,
+  type ProductPricingMode,
+} from "@/lib/admin-api"
 
 export type CategoryOption = {
   id: number
@@ -42,6 +51,8 @@ export type Product = {
   source_price_vnd?: number | null
   stock_quantity?: number | null
   pricing_mode?: ProductPricingMode
+  fulfillment_mode?: ProductFulfillmentMode
+  unit_cost_vnd?: number | null
   last_synced_at?: string | null
   category_locked?: boolean
 }
@@ -94,6 +105,12 @@ export function ProductForm({
   const [pricingMode, setPricingMode] = useState<ProductPricingMode>(
     product?.pricing_mode ?? "manual"
   )
+  const [fulfillmentMode, setFulfillmentMode] = useState<ProductFulfillmentMode>(
+    product?.fulfillment_mode ?? (product?.source_id != null ? "supplier" : "unconfigured")
+  )
+  const [unitCostVnd, setUnitCostVnd] = useState(
+    product?.unit_cost_vnd != null ? String(product.unit_cost_vnd) : ""
+  )
   const [descriptionEn, setDescriptionEn] = useState(product?.description_en ?? "")
   const [descriptionVi, setDescriptionVi] = useState(product?.description_vi ?? "")
   const [error, setError] = useState("")
@@ -124,6 +141,12 @@ export function ProductForm({
   const pricingModeItems = [
     { value: "markup", label: t("products.pricingModeMarkup") },
     { value: "manual", label: t("products.pricingModeManual") },
+  ]
+
+  const fulfillmentModeItems = [
+    { value: "unconfigured", label: t("products.fulfillment.unconfigured") },
+    { value: "inventory", label: t("products.fulfillment.inventory") },
+    { value: "manual", label: t("products.fulfillment.manual") },
   ]
 
   const trimmedPrice = priceVnd.trim()
@@ -200,6 +223,16 @@ export function ProductForm({
       return
     }
 
+    const trimmedUnitCost = unitCostVnd.trim()
+    let parsedUnitCost: number | null = null
+    if (!isSynced && trimmedUnitCost !== "") {
+      parsedUnitCost = /^\d+$/.test(trimmedUnitCost) ? Number(trimmedUnitCost) : NaN
+      if (!Number.isSafeInteger(parsedUnitCost) || parsedUnitCost < 0) {
+        setError(t("products.invalidUnitCost"))
+        return
+      }
+    }
+
     const payload: Record<string, unknown> = {
       category_id: parsedCategoryId,
       name_vi: trimmedNameVi,
@@ -211,10 +244,14 @@ export function ProductForm({
     }
     if (isSynced) {
       payload.pricing_mode = pricingMode
-    } else if (parsedStock !== undefined) {
-      payload.stock_quantity = parsedStock
-    } else if (product?.stock_quantity != null) {
-      payload.stock_quantity = null
+    } else {
+      payload.fulfillment_mode = fulfillmentMode
+      payload.unit_cost_vnd = parsedUnitCost
+      if (parsedStock !== undefined) {
+        payload.stock_quantity = parsedStock
+      } else if (product?.stock_quantity != null) {
+        payload.stock_quantity = null
+      }
     }
 
     submitting.current = true
@@ -285,6 +322,10 @@ export function ProductForm({
                             : t("products.inStock", { count: product.stock_quantity })
                           : "—"}
                       </span>
+                    </div>
+                    <div className="col-span-2 flex items-center gap-2 pt-1">
+                      <span className="text-muted-foreground">{t("products.fulfillmentMode")}:</span>
+                      <Badge variant="secondary">{t("products.fulfillment.supplier")}</Badge>
                     </div>
                   </div>
                 </div>
@@ -425,22 +466,68 @@ export function ProductForm({
                 </Field>
               </div>
               {!isSynced && (
-                <Field>
-                  <FieldLabel htmlFor="product-stock-quantity">{t("products.stockQuantity")}</FieldLabel>
-                  <Input
-                    id="product-stock-quantity"
-                    name="stock_quantity"
-                    type="number"
-                    min={0}
-                    max={MAX_SORT_ORDER}
-                    step={1}
-                    placeholder={t("products.stockQuantityPlaceholder")}
-                    value={stockQuantity}
-                    disabled={saving}
-                    onChange={(event) => setStockQuantity(event.target.value)}
-                  />
-                  <FieldDescription>{t("products.stockQuantityHelp")}</FieldDescription>
-                </Field>
+                <>
+                  <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+                    <Field>
+                      <FieldLabel htmlFor="product-fulfillment-mode">{t("products.fulfillmentMode")}</FieldLabel>
+                      <Select
+                        value={fulfillmentMode}
+                        items={fulfillmentModeItems}
+                        disabled={saving}
+                        onValueChange={(value) => {
+                          if (value === "unconfigured" || value === "inventory" || value === "manual") {
+                            setFulfillmentMode(value)
+                          }
+                        }}
+                      >
+                        <SelectTrigger id="product-fulfillment-mode" className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectGroup>
+                            {fulfillmentModeItems.map((item) => (
+                              <SelectItem key={item.value} value={item.value}>
+                                {item.label}
+                              </SelectItem>
+                            ))}
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+                      <FieldDescription>{t("products.fulfillmentModeHelp")}</FieldDescription>
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="product-unit-cost-vnd">{t("products.unitCostVnd")}</FieldLabel>
+                      <Input
+                        id="product-unit-cost-vnd"
+                        name="unit_cost_vnd"
+                        type="number"
+                        min={0}
+                        step={1}
+                        placeholder={t("products.unitCostPlaceholder")}
+                        value={unitCostVnd}
+                        disabled={saving}
+                        onChange={(event) => setUnitCostVnd(event.target.value)}
+                      />
+                      <FieldDescription>{t("products.unitCostHelp")}</FieldDescription>
+                    </Field>
+                  </div>
+                  <Field>
+                    <FieldLabel htmlFor="product-stock-quantity">{t("products.stockQuantity")}</FieldLabel>
+                    <Input
+                      id="product-stock-quantity"
+                      name="stock_quantity"
+                      type="number"
+                      min={0}
+                      max={MAX_SORT_ORDER}
+                      step={1}
+                      placeholder={t("products.stockQuantityPlaceholder")}
+                      value={stockQuantity}
+                      disabled={saving}
+                      onChange={(event) => setStockQuantity(event.target.value)}
+                    />
+                    <FieldDescription>{t("products.stockQuantityHelp")}</FieldDescription>
+                  </Field>
+                </>
               )}
               <Field>
                 <div className="flex items-center justify-between gap-2">

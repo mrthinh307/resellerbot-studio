@@ -4,6 +4,7 @@ from enum import StrEnum
 from secrets import token_urlsafe
 
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from telebot_studio.db.models import (
@@ -12,8 +13,11 @@ from telebot_studio.db.models import (
     BotSetting,
     CatalogCategory,
     CatalogProduct,
+    Order,
+    SupplierPurchase,
     SupplierSource,
 )
+from telebot_studio.menu.schemas import CategoryColors
 
 DEFAULT_COMPLETION_TEMPLATES: dict[str, dict[str, str]] = {
     "email": {
@@ -84,6 +88,7 @@ class SupplierSourceResultStatus(StrEnum):
     OK = "ok"
     BOT_NOT_FOUND = "bot_not_found"
     SOURCE_NOT_FOUND = "source_not_found"
+    SOURCE_IN_USE = "source_in_use"
 
 
 @dataclass(frozen=True)
@@ -122,6 +127,8 @@ class BotSettingsState:
     auto_sync_catalog: bool
     catalog_category_rows: int
     catalog_category_columns: int
+    category_colors: CategoryColors | None
+    show_out_of_stock_products: bool | None
     require_channel_join: bool
     restock_notifications: bool
     broadcast_mirroring: bool
@@ -178,6 +185,8 @@ def _default_settings_state(shop_name: str) -> BotSettingsState:
         auto_sync_catalog=True,
         catalog_category_rows=4,
         catalog_category_columns=2,
+        category_colors=CategoryColors(),
+        show_out_of_stock_products=True,
         require_channel_join=False,
         restock_notifications=False,
         broadcast_mirroring=False,
@@ -207,6 +216,8 @@ def _settings_state(bot: BotInstance, setting: BotSetting | None) -> BotSettings
         auto_sync_catalog=setting.auto_sync_catalog,
         catalog_category_rows=setting.catalog_category_rows,
         catalog_category_columns=setting.catalog_category_columns,
+        category_colors=CategoryColors.model_validate(setting.category_colors or {}),
+        show_out_of_stock_products=setting.show_out_of_stock_products,
         require_channel_join=setting.require_channel_join,
         restock_notifications=setting.restock_notifications,
         broadcast_mirroring=setting.broadcast_mirroring,
@@ -244,6 +255,10 @@ async def _upsert_bot_setting(
     setting.auto_sync_catalog = state.auto_sync_catalog
     setting.catalog_category_rows = state.catalog_category_rows
     setting.catalog_category_columns = state.catalog_category_columns
+    if state.category_colors is not None:
+        setting.category_colors = state.category_colors.model_dump()
+    if state.show_out_of_stock_products is not None:
+        setting.show_out_of_stock_products = state.show_out_of_stock_products
     setting.require_channel_join = state.require_channel_join
     setting.restock_notifications = state.restock_notifications
     setting.broadcast_mirroring = state.broadcast_mirroring
@@ -481,6 +496,8 @@ class BotConfigRepository:
         auto_sync_catalog: bool = True,
         catalog_category_rows: int = 4,
         catalog_category_columns: int = 2,
+        category_colors: CategoryColors | None = None,
+        show_out_of_stock_products: bool | None = None,
     ) -> BotConfigSnapshot | None:
         state = BotSettingsState(
             shop_name=shop_name,
@@ -499,6 +516,8 @@ class BotConfigRepository:
             auto_sync_catalog=auto_sync_catalog,
             catalog_category_rows=catalog_category_rows,
             catalog_category_columns=catalog_category_columns,
+            category_colors=category_colors,
+            show_out_of_stock_products=show_out_of_stock_products,
             require_channel_join=require_channel_join,
             restock_notifications=restock_notifications,
             broadcast_mirroring=broadcast_mirroring,
@@ -638,18 +657,36 @@ class BotConfigRepository:
         *,
         tenant_id: int | None = None,
     ) -> SupplierSourceResultStatus:
-        async with self._sessions.begin() as session:
-            bot = await _lock_bot(session, bot_id, tenant_id=tenant_id)
-            if bot is None:
-                return SupplierSourceResultStatus.BOT_NOT_FOUND
-            source = await session.scalar(
-                select(SupplierSource).where(
-                    SupplierSource.id == source_id, SupplierSource.bot_id == bot_id
+        try:
+            async with self._sessions.begin() as session:
+                bot = await _lock_bot(session, bot_id, tenant_id=tenant_id)
+                if bot is None:
+                    return SupplierSourceResultStatus.BOT_NOT_FOUND
+                source = await session.scalar(
+                    select(SupplierSource).where(
+                        SupplierSource.id == source_id, SupplierSource.bot_id == bot_id
+                    )
                 )
-            )
-            if source is None:
-                return SupplierSourceResultStatus.SOURCE_NOT_FOUND
-            await session.delete(source)
+                if source is None:
+                    return SupplierSourceResultStatus.SOURCE_NOT_FOUND
+                has_order = await session.scalar(
+                    select(Order.id)
+                    .where(Order.bot_id == bot_id, Order.source_id == source_id)
+                    .limit(1)
+                )
+                has_purchase = await session.scalar(
+                    select(SupplierPurchase.id)
+                    .where(
+                        SupplierPurchase.bot_id == bot_id,
+                        SupplierPurchase.source_id == source_id,
+                    )
+                    .limit(1)
+                )
+                if has_order is not None or has_purchase is not None:
+                    return SupplierSourceResultStatus.SOURCE_IN_USE
+                await session.delete(source)
+        except IntegrityError:
+            return SupplierSourceResultStatus.SOURCE_IN_USE
 
         return SupplierSourceResultStatus.OK
 

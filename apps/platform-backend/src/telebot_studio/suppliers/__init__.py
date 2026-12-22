@@ -1,5 +1,9 @@
 from telebot_studio.suppliers.base import (
     ExternalSupplierProduct,
+    OrderLookupResult,
+    PurchaseRequest,
+    PurchaseResult,
+    PurchaseResultStatus,
     SupplierAdapter,
     SupplierAuthError,
     SupplierBalance,
@@ -7,6 +11,9 @@ from telebot_studio.suppliers.base import (
     SupplierNetworkError,
     SupplierRateLimitError,
     SupplierUnsupportedError,
+    decimal_to_vnd_amount,
+    install_httpx_log_sanitizer,
+    sanitize_url_for_logs,
 )
 from telebot_studio.suppliers.canboso import CanbosoV2Adapter
 from telebot_studio.suppliers.grouping import (
@@ -24,6 +31,7 @@ from telebot_studio.suppliers.registry import (
     candidate_providers_for_detection,
     default_supplier_adapter_factory,
     detect_supplier_provider,
+    provider_supports_purchase,
 )
 from telebot_studio.suppliers.sync import (
     GroupingApplyResult,
@@ -44,6 +52,10 @@ __all__ = [
     "GroupingBucketSummary",
     "GroupingPreviewResult",
     "InternalSourceV1Adapter",
+    "OrderLookupResult",
+    "PurchaseRequest",
+    "PurchaseResult",
+    "PurchaseResultStatus",
     "RestockEvent",
     "SupplierAdapter",
     "SupplierAdapterFactory",
@@ -57,9 +69,13 @@ __all__ = [
     "SupplierUnsupportedError",
     "calculate_reseller_price_vnd",
     "candidate_providers_for_detection",
+    "decimal_to_vnd_amount",
     "default_supplier_adapter_factory",
     "detect_supplier_provider",
     "dump_grouping_config",
+    "install_httpx_log_sanitizer",
     "match_grouping_rule",
     "parse_grouping_config",
+    "provider_supports_purchase",
+    "sanitize_url_for_logs",
 ]

@@ -1,3 +1,4 @@
+import unicodedata
 from collections.abc import Sequence
 from enum import StrEnum
 
@@ -21,7 +22,7 @@ from telebot_studio.bot.localization import (
     catalog_price,
 )
 from telebot_studio.db.models import CatalogCategory
-from telebot_studio.menu.schemas import MenuButton
+from telebot_studio.menu.schemas import CategoryColors, MenuButton
 
 
 def menu_callback(button: MenuButton, ctx: BotContext) -> str:
@@ -65,6 +66,11 @@ class AdminAction(StrEnum):
     HIDE = "x"
     CONFIRM = "y"
     CANCEL = "c"
+    MANUAL_LIST = "m"
+    MANUAL_DETAIL = "v"
+    MANUAL_DELIVER = "f"
+    MANUAL_CONFIRM = "k"
+    MANUAL_CANCEL = "z"
 
 
 class AdminButton(CallbackData, prefix="admin"):
@@ -78,9 +84,82 @@ def _admin_button(label: str, action: AdminAction, **data: int | str) -> InlineK
     return InlineKeyboardButton(text=label, callback_data=AdminButton(action=action, **data).pack())
 
 
-def admin_home_keyboard(language: str) -> InlineKeyboardMarkup:
+def admin_home_keyboard(
+    language: str, *, show_manual_delivery: bool = False
+) -> InlineKeyboardMarkup:
+    rows = [[_admin_button(ADMIN_TEXT[language]["categories"], AdminAction.LIST)]]
+    if show_manual_delivery:
+        rows.append(
+            [_admin_button(ADMIN_TEXT[language]["manual_delivery"], AdminAction.MANUAL_LIST)]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def admin_manual_queue_keyboard(
+    language: str,
+    orders: Sequence[tuple[int, str, str, int]],
+    page: int,
+    has_next: bool,
+) -> InlineKeyboardMarkup:
+    labels = ADMIN_TEXT[language]
+    rows: list[list[InlineKeyboardButton]] = []
+    for order_id, order_code, product_name, qty in orders:
+        label = f"{order_code} · {_short_label(product_name, 20)} x{qty}"
+        rows.append(
+            [
+                _admin_button(
+                    label,
+                    AdminAction.MANUAL_DETAIL,
+                    category_id=order_id,
+                    page=page,
+                )
+            ]
+        )
+    navigation: list[InlineKeyboardButton] = []
+    if page:
+        navigation.append(
+            _admin_button(
+                CATALOG_TEXT[language]["previous"], AdminAction.MANUAL_LIST, page=page - 1
+            )
+        )
+    if has_next:
+        navigation.append(
+            _admin_button(CATALOG_TEXT[language]["next"], AdminAction.MANUAL_LIST, page=page + 1)
+        )
+    if navigation:
+        rows.append(navigation)
+    rows.append([_admin_button(labels["back"], AdminAction.HOME)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def admin_manual_detail_keyboard(language: str, order_id: int, page: int) -> InlineKeyboardMarkup:
+    labels = ADMIN_TEXT[language]
     return InlineKeyboardMarkup(
-        inline_keyboard=[[_admin_button(ADMIN_TEXT[language]["categories"], AdminAction.LIST)]]
+        inline_keyboard=[
+            [
+                _admin_button(
+                    labels["manual_deliver_btn"],
+                    AdminAction.MANUAL_DELIVER,
+                    category_id=order_id,
+                    page=page,
+                )
+            ],
+            [_admin_button(labels["back"], AdminAction.MANUAL_LIST, page=page)],
+        ]
+    )
+
+
+def admin_manual_confirm_keyboard(language: str, token: str) -> InlineKeyboardMarkup:
+    labels = ADMIN_TEXT[language]
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                _admin_button(
+                    labels["manual_confirm_btn"], AdminAction.MANUAL_CONFIRM, token=token
+                ),
+                _admin_button(labels["cancel"], AdminAction.MANUAL_CANCEL, token=token),
+            ]
+        ]
     )
 
 
@@ -163,11 +242,14 @@ def catalog_categories_keyboard(
     has_next: bool,
     *,
     columns: int = 2,
+    stock: dict[int, bool],
+    colors: CategoryColors,
 ) -> InlineKeyboardMarkup:
     buttons = [
         _catalog_button(
             _short_label(name, 28),
             CatalogButton(action=CatalogAction.PRODUCTS, item_id=category_id, category_page=page),
+            style=colors.style(stock.get(category_id)),
         )
         for category_id, name in categories
     ]
@@ -176,17 +258,37 @@ def catalog_categories_keyboard(
     return _catalog_keyboard(language, rows, navigation, has_next)
 
 
+def _leading_icon(text: str) -> str:
+    # Category names can start with a multi-codepoint emoji, e.g. "🎞️ Movies".
+    token = text.partition(" ")[0]
+    if token and unicodedata.category(token[0]) == "So" and not any(c.isalnum() for c in token):
+        return token
+    return ""
+
+
 def _format_product_button_label(
-    language: str, name: str, price_vnd: int, stock_quantity: int | None
+    language: str,
+    name: str,
+    price_vnd: int,
+    stock_quantity: int | None,
+    *,
+    category_icon: str = "",
+    base_currency: str = "locale_default",
+    usd_to_vnd_rate: int = 25_000,
 ) -> str:
-    price_text = catalog_price(language, price_vnd)
-    if stock_quantity is None:
-        return f"{_short_label(name, 36)} · {price_text}"
-    labels = CATALOG_TEXT[language]
-    stock_badge = (
-        labels["out_of_stock"] if stock_quantity <= 0 else f"{labels['stock']}: {stock_quantity}"
+    price_text = catalog_price(
+        language, price_vnd, base_currency=base_currency, rate=usd_to_vnd_rate, compact=True
     )
-    return f"{_short_label(name, 28)} · {price_text} · {stock_badge}"
+    name = " ".join(name.split())
+    if stock_quantity is not None and stock_quantity <= 0:
+        if not name.startswith("❌"):
+            name = f"❌ {name}"
+    elif category_icon and not _leading_icon(name):
+        name = f"{category_icon} {name}"
+    label = f"{name} | {price_text}"
+    if stock_quantity is not None:
+        label += f" | 📦 {max(0, stock_quantity)}"
+    return label
 
 
 def catalog_products_keyboard(
@@ -194,15 +296,28 @@ def catalog_products_keyboard(
     products: Sequence[tuple[int, str, int] | tuple[int, str, int, int | None]],
     navigation: CatalogButton,
     has_next: bool,
+    *,
+    category_name: str = "",
+    base_currency: str = "locale_default",
+    usd_to_vnd_rate: int = 25_000,
 ) -> InlineKeyboardMarkup:
     rows = []
+    category_icon = _leading_icon(category_name)
     for item in products:
         product_id, name, price_vnd = item[0], item[1], item[2]
         stock_quantity = item[3] if len(item) > 3 else None
         rows.append(
             [
                 _catalog_button(
-                    _format_product_button_label(language, name, price_vnd, stock_quantity),
+                    _format_product_button_label(
+                        language,
+                        name,
+                        price_vnd,
+                        stock_quantity,
+                        category_icon=category_icon,
+                        base_currency=base_currency,
+                        usd_to_vnd_rate=usd_to_vnd_rate,
+                    ),
                     CatalogButton(
                         action=CatalogAction.PRODUCT,
                         item_id=product_id,
@@ -215,6 +330,13 @@ def catalog_products_keyboard(
         CatalogButton(action=CatalogAction.CATEGORIES, page=navigation.category_page),
     )
     return _catalog_keyboard(language, rows, navigation, has_next, back)
+
+
+def product_buy_keyboard(language: str, product_id: int) -> InlineKeyboardMarkup:
+    product = CatalogButton(action=CatalogAction.PRODUCT, item_id=product_id)
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[_catalog_button(CATALOG_TEXT[language]["buy"], product)]]
+    )
 
 
 def _catalog_keyboard(
@@ -240,8 +362,10 @@ def _catalog_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _catalog_button(text: str, navigation: CatalogButton) -> InlineKeyboardButton:
-    return InlineKeyboardButton(text=text, callback_data=navigation.pack())
+def _catalog_button(
+    text: str, navigation: CatalogButton, *, style: str | None = None
+) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=text, callback_data=navigation.pack(), style=style)
 
 
 def _short_label(name: str, limit: int) -> str:
