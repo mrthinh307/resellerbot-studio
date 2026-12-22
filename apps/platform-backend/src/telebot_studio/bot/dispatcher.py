@@ -15,9 +15,13 @@ from telebot_studio.bot.context import (
 from telebot_studio.bot.middlewares import BotContextMiddleware, ChannelGateMiddleware
 from telebot_studio.bot.routers.admin import create_admin_router
 from telebot_studio.bot.routers.catalog import create_catalog_router
+from telebot_studio.bot.routers.checkout import create_checkout_router
 from telebot_studio.bot.routers.menu import create_menu_router
 from telebot_studio.bot.routers.onboarding import create_onboarding_router
+from telebot_studio.bot.routers.orders import create_orders_router
+from telebot_studio.bot.routers.wallet import create_wallet_router
 from telebot_studio.db.catalog import CatalogRepository
+from telebot_studio.security.secrets import SecretCipher
 from telebot_studio.user_language import LanguagePreferences
 
 
@@ -64,6 +68,7 @@ def create_dispatcher(
     bot_context: BotContext | None = None,
     context_loader: BotContextProvider | None = None,
     session_factory: async_sessionmaker[AsyncSession] | None = None,
+    cipher: SecretCipher | None = None,
     bot_id_resolver: Callable[[Bot], int | None] | None = None,
     banner_cache: BannerFileIdCache | None = None,
 ) -> Dispatcher:
@@ -79,6 +84,7 @@ def create_dispatcher(
     context_middleware = BotContextMiddleware(
         context_loader,
         session_factory=session_factory,
+        cipher=cipher,
         bot_id_resolver=bot_id_resolver,
         default_bot_id=default_bot_id,
         banner_cache=resolved_cache,
@@ -92,6 +98,9 @@ def create_dispatcher(
     dispatcher.callback_query.outer_middleware(gate_middleware)
     dispatcher.include_routers(
         create_admin_router(),
+        create_checkout_router(),
+        create_wallet_router(),
+        create_orders_router(),
         create_onboarding_router(),
         create_catalog_router(),
         create_menu_router(),

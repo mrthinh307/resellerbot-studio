@@ -26,6 +26,7 @@ from telebot_studio.bot.dispatcher import create_dispatcher
 from telebot_studio.db.bot_config import ActiveRuntimeBot, BotConfigRepository
 from telebot_studio.menu.schemas import MenuConfig
 from telebot_studio.security.secrets import SecretCipher
+from telebot_studio.store.worker import StoreJobWorker
 from telebot_studio.suppliers.base import SupplierError, SupplierRateLimitError
 from telebot_studio.suppliers.sync import SupplierSyncService
 
@@ -115,6 +116,7 @@ class BotRuntimeManager:
         self._menu_locks: dict[int, asyncio.Lock] = {}
         self.dispatcher = create_dispatcher(
             session_factory=session_factory,
+            cipher=cipher,
             context_loader=DatabaseBotContextLoader(session_factory),
             bot_id_resolver=self.resolve_bot_id,
             banner_cache=self.banner_cache,
@@ -279,6 +281,39 @@ class BotRuntimeManager:
             await self.close_bot(bot_id)
 
 
+class RuntimeTelegramSender:
+    """Implements TelegramSender using cached active Bot instances or explicit bots map."""
+
+    def __init__(
+        self,
+        *,
+        runtime_manager: BotRuntimeManager | None = None,
+        bots: dict[int, Bot] | None = None,
+        session_factory: async_sessionmaker[AsyncSession] | None = None,
+    ) -> None:
+        self._runtime = runtime_manager
+        self._bots = bots or {}
+        self._config_repo = (
+            BotConfigRepository(session_factory) if session_factory is not None else None
+        )
+
+    async def send_message(self, bot_id: int, chat_id: int, text: str) -> None:
+        bot = self._bots.get(bot_id)
+        if bot is None and self._runtime is not None:
+            cached = self._runtime._bots.get(bot_id)
+            if cached is not None:
+                bot = cached[1]
+            elif self._config_repo is not None:
+                runtime_bot = await self._config_repo.get_runtime_bot(bot_id)
+                if runtime_bot is not None and runtime_bot.bot_token_encrypted:
+                    bot = await self._runtime.get_bot_client(
+                        bot_id, runtime_bot.bot_token_encrypted
+                    )
+        if bot is None:
+            raise RuntimeError(f"No active Telegram bot client for bot_id={bot_id}")
+        await bot.send_message(chat_id=chat_id, text=text, parse_mode=None)
+
+
 @dataclass
 class _ManagedBotWorker:
     bot_id: int
@@ -300,6 +335,7 @@ class MultiPollingRunner:
         reconcile_interval: float = 15.0,
         supplier_sync_interval: float = 300.0,
         supplier_sync_service: SupplierSyncService | None = None,
+        store_worker: StoreJobWorker | None = None,
         bot_factory: Callable[[str], Bot] = Bot,
         runtime_manager: BotRuntimeManager | None = None,
         poll_timeout: int = 30,
@@ -312,6 +348,7 @@ class MultiPollingRunner:
         self._reconcile_interval = reconcile_interval
         self._supplier_sync_interval = supplier_sync_interval
         self._supplier_sync = supplier_sync_service or SupplierSyncService(session_factory, cipher)
+        self._store_worker = store_worker
         self._source_cooldown_until: dict[int, float] = {}
         self._poll_timeout = poll_timeout
         self._workers: dict[int, _ManagedBotWorker] = {}
@@ -606,6 +643,8 @@ class MultiPollingRunner:
 
     async def run_forever(self) -> None:
         sync_task: asyncio.Task[None] | None = None
+        worker_task: asyncio.Task[None] | None = None
+        worker_stop = asyncio.Event()
         try:
             await self.reconcile_once()
             if not self._workers:
@@ -621,17 +660,28 @@ class MultiPollingRunner:
                 sync_task = asyncio.create_task(
                     self._supplier_sync_loop(), name="telebot-supplier-sync"
                 )
+            if self._store_worker is not None:
+                worker_task = asyncio.create_task(
+                    self._store_worker.run_forever(worker_stop),
+                    name="telebot-store-worker",
+                )
             while True:
                 await asyncio.sleep(self._reconcile_interval)
                 await self.reconcile_once()
         finally:
-            if sync_task is not None:
-                if not sync_task.done():
-                    sync_task.cancel()
+            worker_stop.set()
+            for task, label in (
+                (worker_task, "Store job worker loop"),
+                (sync_task, "Supplier sync loop"),
+            ):
+                if task is None:
+                    continue
+                if not task.done():
+                    task.cancel()
                 try:
-                    await sync_task
+                    await task
                 except asyncio.CancelledError:
                     pass
                 except Exception:
-                    logger.exception("Supplier sync loop exited with error")
+                    logger.exception("%s exited with error", label)
             await self.stop()

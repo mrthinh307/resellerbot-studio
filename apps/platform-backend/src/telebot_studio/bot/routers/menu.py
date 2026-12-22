@@ -2,6 +2,7 @@ from aiogram import F, Router
 from aiogram.enums import ChatType
 from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, User
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from telebot_studio.bot.context import BannerFileIdCache, BotContext
 from telebot_studio.bot.keyboards import (
@@ -28,9 +29,12 @@ from telebot_studio.bot.localization import (
 from telebot_studio.bot.messages import edit_screen
 from telebot_studio.bot.routers.catalog import catalog_entry
 from telebot_studio.bot.routers.onboarding import send_welcome
+from telebot_studio.bot.routers.orders import orders_list_screen
+from telebot_studio.bot.routers.wallet import wallet_home_screen
 from telebot_studio.db.catalog import CatalogRepository
 from telebot_studio.menu.actions import COMMAND_ACTIONS
 from telebot_studio.menu.schemas import MenuAction
+from telebot_studio.store.scope import StoreScope
 from telebot_studio.user_language import SUPPORTED_LANGUAGES, LanguagePreferences
 
 
@@ -50,6 +54,8 @@ async def handle_menu_selection(
     bot_context: BotContext,
     catalog: CatalogRepository,
     banner_cache: BannerFileIdCache | None = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    store_scope: StoreScope | None = None,
 ) -> None:
     user = callback.from_user
     language = await users.get_language(user.id)
@@ -76,7 +82,11 @@ async def handle_menu_selection(
             "menu:api": "store.api",
         }
         action_type = legacy.get(callback.data)
-        if action_type and (disabled := _disabled_action(action_type, language, bot_context)):
+        if (
+            action_type
+            and not (action_type == "store.wallet" and session_factory is not None)
+            and (disabled := _disabled_action(action_type, language, bot_context))
+        ):
             await callback.answer(disabled, show_alert=True)
             return
 
@@ -84,7 +94,15 @@ async def handle_menu_selection(
         for button in row:
             if menu_callback(button, bot_context) != callback.data or menu_url(button, bot_context):
                 continue
-            await _open_action(callback, button.action, language, bot_context, catalog)
+            await _open_action(
+                callback,
+                button.action,
+                language,
+                bot_context,
+                catalog,
+                session_factory=session_factory,
+                store_scope=store_scope,
+            )
             return
     await callback.answer(INVALID_MENU[language], show_alert=True)
 
@@ -96,6 +114,8 @@ async def handle_menu_shortcut(
     catalog: CatalogRepository,
     command: CommandObject | None = None,
     banner_cache: BannerFileIdCache | None = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    store_scope: StoreScope | None = None,
 ) -> None:
     user = message.from_user
     if user is None:
@@ -117,10 +137,19 @@ async def handle_menu_shortcut(
 
     if command:
         action_type = COMMAND_ACTIONS[command.command]
-        if disabled := _disabled_action(action_type, language, bot_context):
-            await message.answer(disabled)
-            return
-        await _open_action(message, MenuAction(type=action_type), language, bot_context, catalog)
+        if not (action_type == "store.wallet" and session_factory is not None):
+            if disabled := _disabled_action(action_type, language, bot_context):
+                await message.answer(disabled)
+                return
+        await _open_action(
+            message,
+            MenuAction(type=action_type),
+            language,
+            bot_context,
+            catalog,
+            session_factory=session_factory,
+            store_scope=store_scope,
+        )
         return
 
     # Telegram reply buttons carry only text. An old label may now mean a different action.
@@ -140,7 +169,15 @@ async def handle_menu_shortcut(
                     message.text, reply_markup=link_keyboard(message.text, url), parse_mode=None
                 )
             else:
-                await _open_action(message, button.action, language, bot_context, catalog)
+                await _open_action(
+                    message,
+                    button.action,
+                    language,
+                    bot_context,
+                    catalog,
+                    session_factory=session_factory,
+                    store_scope=store_scope,
+                )
             return
 
 
@@ -150,6 +187,9 @@ async def _open_action(
     language: str,
     ctx: BotContext,
     catalog: CatalogRepository,
+    *,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    store_scope: StoreScope | None = None,
 ) -> None:
     callback = event if isinstance(event, CallbackQuery) else None
     message = callback.message if callback else event
@@ -159,11 +199,33 @@ async def _open_action(
         return
 
     if action.type in {"store.catalog", "store.category"}:
-        screen = await catalog_entry(catalog, language, action.category_id, ctx)
+        screen = await catalog_entry(
+            catalog, language, action.category_id, ctx, session_factory=session_factory
+        )
         if screen:
             await message.answer(screen[0], reply_markup=screen[1])
         else:
             await message.answer(INVALID_MENU[language])
+        return
+
+    if action.type == "store.wallet" and session_factory is not None and store_scope is not None:
+        screen = await wallet_home_screen(
+            session_factory, store_scope, event.from_user.id, language, ctx
+        )
+        if callback:
+            await edit_screen(callback, *screen)
+        else:
+            await message.answer(screen[0], reply_markup=screen[1], parse_mode=None)
+        return
+
+    if action.type == "store.orders" and session_factory is not None and store_scope is not None:
+        screen = await orders_list_screen(
+            session_factory, store_scope, event.from_user.id, language, ctx, page=0
+        )
+        if callback:
+            await edit_screen(callback, *screen)
+        else:
+            await message.answer(screen[0], reply_markup=screen[1], parse_mode=None)
         return
 
     if action.type == "core.message" and action.content:
