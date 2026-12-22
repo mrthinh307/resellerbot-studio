@@ -2,9 +2,9 @@
 
 The monorepo contains two applications: `apps/platform-backend/` owns Python domain logic, persistence, Alembic migrations, the Telegram adapter, and the FastAPI admin API; `apps/admin-web/` owns the Next.js App Router admin interface.
 
-This document covers the **implemented platform baseline (Milestones 1–4)** and the **target multi-tenant platform architecture** across Milestones 1–5 (see [Project Context](project-context.md)).
+This document covers the **implemented platform baseline (Milestones 1–5)** and the **target multi-tenant platform architecture** (see [Project Context](project-context.md) and [Store Operations](store-operations.md)).
 
-## Current implementation (Milestones 1–4)
+## Current implementation (Milestones 1–5)
 
 `apps/platform-backend/` uses Python 3.13, `aiogram` with multi-bot webhooks and `MultiPollingRunner`, FastAPI, SQLAlchemy (async), PostgreSQL (NeonDB via `asyncpg`) as the primary database, and Alembic migrations.
 
@@ -18,14 +18,15 @@ Telegram update (Webhook / MultiPollingRunner)
 
 | Path | Responsibility |
 | --- | --- |
-| [Admin Web](../apps/admin-web/) | Bilingual (EN/VI) Next.js Admin Portal with overview sample data, Owner/Super Admin login, Tenants & Bots management, Bot Switcher, Categories/Products CRUD, DB-backed Bot Config (`Bot & Source`, `Shop & Content`, compressed banner upload, encrypted `supplier_sources`), and guided A–Z Setup (`/dashboard/setup`). |
-| [Admin API](../apps/platform-backend/src/telebot_studio/admin_api/) | Authenticates `platform_users` (Argon2id + `admin_web_sessions`), enforces tenant/`bot_id` isolation, masks `Fernet`-encrypted secrets, calls `PlatformRepository`, `BotConfigRepository`, `CatalogRepository`, and `SupplierSyncService`, serves `POST /webhooks/telegram/{bot_id}`, and exposes `POST /api/admin/bots/{bot_id}/runtime/sync` plus supplier source `/test` and `/sync` endpoints. |
+| [Admin Web](../apps/admin-web/) | Bilingual (EN/VI) Next.js Admin Portal with real Store Overview & health alerts, Owner/Super Admin login, Tenants & Bots management, Bot Switcher, Categories/Products CRUD (`fulfillment_mode`), Orders (`/dashboard/orders`), Customers & Wallets + Unmatched Bank Events (`/dashboard/customers`), Inventory (`/dashboard/inventory`), DB-backed Bot Config (`Bot & Source`, `Shop & Content`, `Bot menu`, `Banking`, compressed banner upload, encrypted `supplier_sources`), and guided A–Z Setup (`/dashboard/setup`). |
+| [Admin API](../apps/platform-backend/src/telebot_studio/admin_api/) | Authenticates `platform_users` (Argon2id + `admin_web_sessions`), enforces tenant/`bot_id` isolation, masks `Fernet`-encrypted secrets, calls `PlatformRepository`, `BotConfigRepository`, `CatalogRepository`, `SupplierSyncService`, and `store/` services, serves `POST /webhooks/telegram/{bot_id}` and `POST /webhooks/bank/sepay/{bot_id}` (HMAC-SHA256), and exposes `/overview`, `/orders`, `/customers`, `/inventory`, `/bank-settings`, `/bank-events`, runtime sync, and supplier `/test` & `/sync` endpoints. |
+| [Store Domain](../apps/platform-backend/src/telebot_studio/store/) | Implements 64-bit integer VND ledger & wallets, `NP...` top-ups, SePay HMAC webhook processing & review resolution, checkout across `supplier`/`inventory`/`manual` modes, supplier purchase coordination, refunds & reconciliation, chunked Telegram delivery & owner alerts, and the durable `StoreJobWorker` (`supplier_purchase`, `supplier_reconcile`, `inventory_deliver`, `telegram_deliver`, `telegram_notify_customer`, `telegram_notify_owner`). |
 | [Supplier Integrations](../apps/platform-backend/src/telebot_studio/suppliers/) | Defines the pluggable `SupplierAdapter` protocol, `CanbosoV2Adapter` (`canboso_v2` Buyer API v2.3.0), reseller markup/rounding pricing, and `SupplierSyncService` for connection testing, catalog upsert/out-of-stock sync, and restock Telegram notifications. |
 | [Python entry point](../apps/platform-backend/src/telebot_studio/__main__.py) | Loads DB and encryption config, applies migrations, and starts `MultiPollingRunner` for active DB bots (supporting `--bot-id`, `--reconcile-interval`, and `--legacy-env`). |
 | [Telegram adapter](../apps/platform-backend/src/telebot_studio/bot/) | Loads per-bot `BotContext`, enforces `ChannelGateMiddleware`, manages `BotRuntimeManager` and `MultiPollingRunner`, registers dynamic per-bot commands, and delivers bilingual messages and keyboards. |
 | [Language preferences](../apps/platform-backend/src/telebot_studio/user_language.py) | Defines supported languages (`vi`, `en`) and the language preference interface used by routers. |
 | [Persistence](../apps/platform-backend/src/telebot_studio/db/) | Manages the engine lifecycle, SQLAlchemy models, Alembic runner, user preferences, sessions, and catalog reads/writes. |
-| [Alembic migrations](../apps/platform-backend/migrations/) | Stores schema history (`0001`–`0011`) for user preferences, catalog, audit log, admin web sessions, multi-tenant tables, supplier sync, versioned bot menus, and per-bot category grid settings. |
+| [Alembic migrations](../apps/platform-backend/migrations/) | Stores schema history (`0001`–`0016`) for user preferences, catalog, audit log, admin web sessions, multi-tenant tables, supplier sync, versioned bot menus, category grid settings, store ledger (`0012_store_ledger`), orders/inventory/jobs (`0013_store_orders`), SePay bank settings/topups/events (`0014_store_banking`), category colors (`0015_category_colors`), and Telegram out-of-stock visibility (`0016_out_of_stock_visibility`). |
 | [Menu Builder](../apps/platform-backend/src/telebot_studio/menu/) | Defines the bilingual menu schema, templates, Core and Store actions, field checks, and welcome rendering. |
 | [Backend tests](../apps/platform-backend/tests/) | Exercises simulated Telegram updates, persistence, migrations, Admin API endpoints, tenant/bot isolation, secret encryption, and concurrent writes on PostgreSQL/SQLite. |
 

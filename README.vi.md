@@ -9,6 +9,7 @@ Dự án đang được chuyển đổi từ bot bán hàng đơn lẻ **SUPER M
 - [Hướng dẫn cho AI agents](AGENTS.md)
 - [Bối cảnh và lộ trình](docs/project-context.md)
 - [Kiến trúc hệ thống](docs/architecture.md)
+- [Sổ tay vận hành cửa hàng](docs/store-operations.md)
 
 ## Cài đặt local
 
@@ -58,6 +59,12 @@ Cài Node.js 24 và làm theo [hướng dẫn Admin Web](apps/admin-web/README.m
 Chọn bot rồi mở **Cấu hình Bot → Menu bot**. Chọn mẫu hoặc bắt đầu từ menu trống, chỉnh lời chào VI/EN, bàn phím nhanh, menu nội tuyến và danh sách lệnh. **Lưu nháp** để chỉnh tiếp, **Xuất bản** để áp dụng, hoặc **Khôi phục bản trước** để đưa phiên bản trước vào bản nháp. Bot mới chỉ yêu cầu chọn ngôn ngữ rồi gửi lời chào. Migration `0008` bảo toàn bố cục và điều kiện hiển thị của bot cũ.
 
 Shop quản lý menu độc lập với đồng bộ sản phẩm. Nếu lệnh Telegram đang chờ cập nhật, chọn **Đồng bộ lại lệnh**. Gửi `/start` trong chat riêng để làm mới bàn phím. Xem [hướng dẫn cấu hình](docs/menu-builder.md) và chạy `npm run test:e2e:menu` trong `apps/admin-web/` để kiểm tra trình chỉnh sửa trên dữ liệu tạm.
+
+## Ví khách hàng, đơn hàng & SePay
+
+Milestone 5 bổ sung ví VND số nguyên 64-bit theo từng bot, nạp tiền tự động qua webhook SePay HMAC-SHA256 (mã `NP...` hiệu lực 30 phút), nhập kho key mã hóa hàng loạt, giao hàng thủ công, mua tự động từ nguồn `canboso_v2`, hoàn tiền/đối soát và trang Tổng quan với số liệu thực cùng cảnh báo vận hành. Ví VND thanh toán cho mọi sản phẩm đã cấu hình (`supplier`, `inventory`, `manual`; Telegram Stars `XTR` được bỏ qua theo quyết định D1, và mua tự động từ `internal_source_v1` tạm tắt chờ hợp đồng API xác thực). API reseller (`/api`) được lên kế hoạch cho Milestone 6.
+
+Xem [sổ tay vận hành cửa hàng](docs/store-operations.md) để cấu hình webhook, xử lý hàng đợi đối soát và sao lưu khóa mã hóa. Chạy `npm run test:e2e:commerce` trong `apps/admin-web/` để kiểm thử toàn bộ luồng thương mại trên database tạm.
 
 ## Quản lý danh mục
 
