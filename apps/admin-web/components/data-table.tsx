@@ -1,45 +1,12 @@
 "use client"
 
-import * as React from "react"
-import {
-  columnFilteringFeature,
-  columnVisibilityFeature,
-  createColumnHelper,
-  createFilteredRowModel,
-  createPaginatedRowModel,
-  createSortedRowModel,
-  FlexRender,
-  rowPaginationFeature,
-  rowSelectionFeature,
-  rowSortingFeature,
-  tableFeatures,
-  useTable,
-  type ColumnFiltersState,
-  type ColumnVisibilityState,
-  type SortingState,
-} from "@tanstack/react-table"
-import { useIsMobile } from "@/hooks/use-mobile"
-import { useCurrency } from "@/components/currency-provider"
+import Link from "next/link"
+import { ArrowRightIcon, CircleCheckIcon, ClockIcon } from "lucide-react"
+
 import { useLocale } from "@/components/locale-provider"
+import { TablePagination } from "@/components/table-pagination"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Checkbox } from "@/components/ui/checkbox"
-import {
-  Drawer,
-  DrawerClose,
-  DrawerContent,
-  DrawerDescription,
-  DrawerFooter,
-  DrawerHeader,
-  DrawerTitle,
-  DrawerTrigger,
-} from "@/components/ui/drawer"
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
 import { Label } from "@/components/ui/label"
 import {
   Select,
@@ -57,299 +24,164 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import {
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-} from "@/components/ui/tabs"
-import { Columns3Icon, ChevronDownIcon, ClockIcon, CircleCheckIcon } from "lucide-react"
-import { TablePagination } from "@/components/table-pagination"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { formatVndString, type OrderSummaryItem } from "@/lib/admin-api"
+import { ordersPath } from "@/lib/admin-navigation"
+import { sources, sourceMessageKeys, type Source } from "@/lib/dashboard-preview"
+import { localeTag } from "@/lib/i18n/locale"
 import { cn } from "@/lib/utils"
-import { sources, sourceMessageKeys, type Order, type OrderSource, type Source } from "@/lib/dashboard-preview"
-import { localeTag, type Translator } from "@/lib/i18n/locale"
 
-// New in v9: declare the features this table uses — anything you don't
-// register is tree-shaken out of the bundle.
-const features = tableFeatures({
-  columnFilteringFeature,
-  columnVisibilityFeature,
-  rowPaginationFeature,
-  rowSelectionFeature,
-  rowSortingFeature,
-  filteredRowModel: createFilteredRowModel(),
-  paginatedRowModel: createPaginatedRowModel(),
-  sortedRowModel: createSortedRowModel(),
-})
-
-const columnHelper = createColumnHelper<
-  typeof features,
-  Order
->()
-function getColumns(t: Translator, formatPrice: (amountVnd: number) => string) {
-  return columnHelper.columns([
-  columnHelper.display({
-    id: "select",
-    header: ({ table }) => (
-      <div className="flex items-center justify-center">
-        <Checkbox
-          checked={table.getIsAllPageRowsSelected()}
-          indeterminate={
-            table.getIsSomePageRowsSelected() &&
-            !table.getIsAllPageRowsSelected()
-          }
-          onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
-          aria-label={t("common.selectAll")}
-        />
-      </div>
-    ),
-    cell: ({ row }) => (
-      <div className="flex items-center justify-center">
-        <Checkbox
-          checked={row.getIsSelected()}
-          onCheckedChange={(value) => row.toggleSelected(!!value)}
-          aria-label={t("orders.selectItem", { id: row.original.id })}
-        />
-      </div>
-    ),
-    enableSorting: false,
-    enableHiding: false,
-  }),
-  columnHelper.accessor("id", {
-    header: t("orders.id"),
-    cell: ({ row }) => <TableCellViewer item={row.original} />,
-    enableHiding: false,
-  }),
-  columnHelper.accessor("product", { header: t("orders.product") }),
-  columnHelper.accessor("source", {
-    header: t("orders.source"),
-    cell: ({ row }) => <Badge variant="outline">{t(sourceMessageKeys[row.original.source])}</Badge>,
-  }),
-  columnHelper.accessor("amount", { header: t("orders.amount"), cell: ({ row }) => formatPrice(row.original.amount) }),
-  columnHelper.accessor("delivered", {
-    header: t("orders.deliveryStatus"),
-    cell: ({ row }) => (
-      <Badge variant="outline">
-        {row.original.delivered
-          ? <CircleCheckIcon aria-hidden="true" data-icon="inline-start" className="text-green-700 dark:text-green-400" />
-          : <ClockIcon aria-hidden="true" data-icon="inline-start" className="text-amber-700 dark:text-amber-400" />}
-        {row.original.delivered ? t("orders.delivered") : t("orders.awaitingDelivery")}
-      </Badge>
-    ),
-  }),
-  ])
-}
-export function DataTable({ data, sourceCounts, scope, onScopeChange }: {
-  data: Order[]
-  sourceCounts: Record<OrderSource, number>
+export function DataTable({
+  data,
+  total,
+  pageIndex,
+  pageSize,
+  isFetching,
+  scope,
+  onScopeChange,
+  onPageChange,
+  onPageSizeChange,
+}: {
+  data: OrderSummaryItem[]
+  total: number | null
+  pageIndex: number
+  pageSize: number
+  isFetching: boolean
   scope: Source
   onScopeChange: (scope: Source) => void
+  onPageChange: (pageIndex: number) => void
+  onPageSizeChange: (pageSize: number) => void
 }) {
-  const { t } = useLocale()
-  const { formatPrice } = useCurrency()
-  const [rowSelection, setRowSelection] = React.useState({})
-  const [columnVisibility, setColumnVisibility] =
-    React.useState<ColumnVisibilityState>({})
-  const [columnFilters, setColumnFilters] = React.useState<ColumnFiltersState>(
-    []
-  )
-  const [sorting, setSorting] = React.useState<SortingState>([])
-  const [isPending, startTransition] = React.useTransition()
-  const [pagination, setPagination] = React.useState({
-    pageIndex: 0,
-    pageSize: 10,
-  })
-  const columns = React.useMemo(() => getColumns(t, formatPrice), [t, formatPrice])
-  const table = useTable({
-    features,
-    data,
-    columns,
-    state: {
-      sorting,
-      columnVisibility,
-      rowSelection,
-      columnFilters,
-      pagination,
-    },
-    getRowId: (row) => row.id.toString(),
-    enableRowSelection: true,
-    onRowSelectionChange: setRowSelection,
-    onSortingChange: setSorting,
-    onColumnFiltersChange: setColumnFilters,
-    onColumnVisibilityChange: setColumnVisibility,
-    onPaginationChange: setPagination,
-  })
+  const { locale, t } = useLocale()
+
   function changeScope(value: unknown) {
-    const next = sources.find(source => source === value)
+    const next = sources.find((source) => source === value)
     if (next) {
-      setPagination(previous => ({ ...previous, pageIndex: 0 }))
-      setRowSelection({})
       onScopeChange(next)
     }
   }
+
   return (
-    <Tabs value={scope} onValueChange={changeScope} className="w-full flex-col justify-start gap-6">
+    <Tabs value={scope} onValueChange={changeScope} className="w-full flex-col justify-start gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 lg:px-6">
-        <Label htmlFor="view-selector" className="sr-only">{t("dashboard.sourceFilter")}</Label>
-        <Select value={scope} onValueChange={changeScope} items={sources.map(value => ({ value, label: t(sourceMessageKeys[value]) }))}>
-          <SelectTrigger
-            className="flex w-fit @4xl/main:hidden"
-            size="sm"
-            id="view-selector"
-          >
+        <Label htmlFor="view-selector" className="sr-only">
+          {t("dashboard.sourceFilter")}
+        </Label>
+        <Select
+          value={scope}
+          onValueChange={changeScope}
+          items={sources.map((value) => ({ value, label: t(sourceMessageKeys[value]) }))}
+        >
+          <SelectTrigger className="flex w-fit @4xl/main:hidden" size="sm" id="view-selector">
             <SelectValue placeholder={t("dashboard.sourceFilter")} />
           </SelectTrigger>
           <SelectContent>
             <SelectGroup>
-              {sources.map(value => <SelectItem key={value} value={value}>{t(sourceMessageKeys[value])}</SelectItem>)}
+              {sources.map((value) => (
+                <SelectItem key={value} value={value}>
+                  {t(sourceMessageKeys[value])}
+                </SelectItem>
+              ))}
             </SelectGroup>
           </SelectContent>
         </Select>
         <TabsList aria-label={t("dashboard.sourceFilter")} className="hidden group-data-horizontal/tabs:h-9 @4xl/main:flex">
-          {sources.map(value => (
-            <TabsTrigger key={value} value={value} className="px-2">
+          {sources.map((value) => (
+            <TabsTrigger key={value} value={value} className="px-3">
               {t(sourceMessageKeys[value])}
-              {value !== "all" && (
-                <Badge variant="secondary" className="h-5 min-w-5 rounded-full bg-muted-foreground/30 px-1 tabular-nums">
-                  {sourceCounts[value]}
-                </Badge>
-              )}
             </TabsTrigger>
           ))}
         </TabsList>
-        <div className="flex items-center gap-2">
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={<Button variant="outline" className="gap-2" />}
-            >
-              <Columns3Icon data-icon="inline-start" />
-              <span className="hidden lg:inline">{t("common.customizeColumns")}</span>
-              <span className="lg:hidden">{t("common.columns")}</span>
-              <ChevronDownIcon data-icon="inline-end" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">
-              {table
-                .getAllColumns()
-                .filter(
-                  (column) =>
-                    typeof column.accessorFn !== "undefined" &&
-                    column.getCanHide()
-                )
-                .map((column) => {
-                  return (
-                    <DropdownMenuCheckboxItem
-                      key={column.id}
-                      className="capitalize"
-                      checked={column.getIsVisible()}
-                      onCheckedChange={(value) =>
-                        column.toggleVisibility(!!value)
-                      }
-                    >
-                      {String(column.columnDef.header)}
-                    </DropdownMenuCheckboxItem>
-                  )
-                })}
-            </DropdownMenuContent>
-          </DropdownMenu>
 
-        </div>
+        <Button variant="outline" size="sm" nativeButton={false} render={<Link href={ordersPath} />}>
+          {t("dashboard.viewAllOrders")}
+          <ArrowRightIcon className="size-3.5" aria-hidden="true" />
+        </Button>
       </div>
-      <TabsContent
-        value={scope}
-        className="relative flex flex-col gap-4 overflow-auto px-4 lg:px-6"
-      >
-        <div className={cn("overflow-hidden rounded-lg border transition-opacity", isPending && "opacity-70")}>
-            <Table>
-              <TableHeader>
-                {table.getHeaderGroups().map((headerGroup) => (
-                  <TableRow key={headerGroup.id}>
-                    {headerGroup.headers.map((header) => {
-                      return (
-                        <TableHead key={header.id} colSpan={header.colSpan}>
-                          {header.isPlaceholder ? null : (
-                            <FlexRender header={header} />
-                          )}
-                        </TableHead>
-                      )
-                    })}
-                  </TableRow>
-                ))}
-              </TableHeader>
-              <TableBody className="**:data-[slot=table-cell]:first:w-8">
-                {table.getRowModel().rows?.length ? (
-                  table.getRowModel().rows.map(row => (
-                    <TableRow key={row.id} data-state={row.getIsSelected() && "selected"}>
-                      {row.getVisibleCells().map(cell => <TableCell key={cell.id}><FlexRender cell={cell} /></TableCell>)}
-                    </TableRow>
-                  ))
-                ) : (
-                  <TableRow>
-                    <TableCell
-                      colSpan={columns.length}
-                      className="h-24 text-center"
-                    >
-                      {t("orders.empty")}
+
+      <TabsContent value={scope} className="relative flex flex-col gap-4 overflow-auto px-4 lg:px-6">
+        <div className={cn("overflow-hidden rounded-lg border transition-opacity", isFetching && "opacity-60")}>
+          <Table aria-label={t("orders.tableLabel")}>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t("orders.code")}</TableHead>
+                <TableHead>{t("orders.product")}</TableHead>
+                <TableHead>{t("orders.source")}</TableHead>
+                <TableHead className="text-right">{t("orders.amount")}</TableHead>
+                <TableHead>{t("orders.deliveryStatus")}</TableHead>
+                <TableHead>{t("orders.createdAt")}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data.length > 0 ? (
+                data.map((order) => (
+                  <TableRow key={order.id}>
+                    <TableCell className="font-mono text-xs font-medium">
+                      <Link
+                        href={`${ordersPath}?search=${encodeURIComponent(order.order_code)}`}
+                        className="underline-offset-4 hover:underline"
+                      >
+                        {order.order_code}
+                      </Link>
+                    </TableCell>
+                    <TableCell className="max-w-60 whitespace-normal break-words">
+                      {locale === "vi" ? order.product_name_vi : order.product_name_en}
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant="outline">
+                        {t(order.source_origin === "supplier" ? "source.supplierBot" : "source.ownStock")}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-right font-medium tabular-nums whitespace-nowrap">
+                      {formatVndString(order.total_vnd, locale)}
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant="outline">
+                        {order.status === "completed" ? (
+                          <CircleCheckIcon
+                            aria-hidden="true"
+                            data-icon="inline-start"
+                            className="text-green-700 dark:text-green-400"
+                          />
+                        ) : (
+                          <ClockIcon
+                            aria-hidden="true"
+                            data-icon="inline-start"
+                            className="text-amber-700 dark:text-amber-400"
+                          />
+                        )}
+                        {order.status}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                      {new Date(order.created_at).toLocaleString(localeTag(locale))}
                     </TableCell>
                   </TableRow>
-                )}
-              </TableBody>
-            </Table>
+                ))
+              ) : (
+                <TableRow>
+                  <TableCell colSpan={6} className="h-24 text-center text-muted-foreground">
+                    {t("orders.empty")}
+                  </TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
         </div>
         <TablePagination
           ariaLabel={t("orders.pagination")}
-          pageSizeSelectId="rows-per-page"
-          selectedCount={table.getFilteredSelectedRowModel().rows.length}
-          total={table.getFilteredRowModel().rows.length}
-          pageIndex={table.state.pagination.pageIndex}
-          pageSize={table.state.pagination.pageSize}
-          isFetching={isPending}
-          onPageChange={(index) => {
-            startTransition(() => {
-              if (index === table.state.pagination.pageIndex - 1) {
-                table.previousPage()
-              } else if (index === table.state.pagination.pageIndex + 1) {
-                table.nextPage()
-              } else {
-                table.setPageIndex(index)
-              }
-            })
-          }}
-          onPageSizeChange={(size) => {
-            startTransition(() => {
-              table.setPageSize(size)
-            })
-          }}
+          pageSizeSelectId="dashboard-rows-per-page"
+          selectedCount={0}
+          total={total}
+          pageIndex={pageIndex}
+          pageSize={pageSize}
+          pageSizes={[10, 20, 30, 50]}
+          disabled={total === null}
+          isFetching={isFetching}
+          onPageChange={onPageChange}
+          onPageSizeChange={onPageSizeChange}
         />
       </TabsContent>
     </Tabs>
-  )
-}
-
-function TableCellViewer({ item }: { item: Order }) {
-  const isMobile = useIsMobile()
-  const { locale, t } = useLocale()
-  const { formatPrice } = useCurrency()
-  return (
-    <Drawer swipeDirection={isMobile ? "down" : "right"}>
-      <DrawerTrigger render={<Button variant="link" className="w-fit px-0 text-left text-foreground" />}>
-        #{item.id}
-      </DrawerTrigger>
-      <DrawerContent>
-        <DrawerHeader className="gap-1">
-          <DrawerTitle>{t("orders.detail", { id: item.id })}</DrawerTitle>
-          <DrawerDescription>
-            {new Date(item.date + "T00:00:00Z").toLocaleDateString(localeTag(locale), { timeZone: "UTC" })} · {t(sourceMessageKeys[item.source])}
-          </DrawerDescription>
-        </DrawerHeader>
-        <div className="flex flex-col gap-4 px-4 text-sm">
-          <p>{item.product}</p>
-          <p>{t("orders.paid")} · {formatPrice(item.amount)}</p>
-          <p>{item.delivered ? t("orders.delivered") : t("orders.awaitingDelivery")}</p>
-        </div>
-        <DrawerFooter>
-          <DrawerClose render={<Button variant="outline" />}>{t("common.close")}</DrawerClose>
-        </DrawerFooter>
-      </DrawerContent>
-    </Drawer>
   )
 }

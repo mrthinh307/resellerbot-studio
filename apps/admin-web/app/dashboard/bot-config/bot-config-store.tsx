@@ -418,6 +418,7 @@ function ScopedBotConfigProvider({
         auto_sync_catalog: state.autoSyncCatalog,
         catalog_category_rows: latest.settings.catalog_category_rows,
         catalog_category_columns: latest.settings.catalog_category_columns,
+        show_out_of_stock_products: latest.settings.show_out_of_stock_products,
         require_channel_join: state.requireChannelJoin,
         restock_notifications: state.restockNotifications,
         broadcast_mirroring: state.broadcastMirroring,

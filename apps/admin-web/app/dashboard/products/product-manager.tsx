@@ -1,6 +1,6 @@
 "use client"
 
-import { ChevronDownIcon, Columns3Icon, PlusIcon, SearchIcon, XIcon } from "lucide-react"
+import { ChevronDownIcon, Columns3Icon, PlusIcon, SearchIcon, Settings2Icon, XIcon } from "lucide-react"
 import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -38,6 +38,7 @@ import { usePaginatedResource } from "@/lib/use-paginated-resource"
 import { cn } from "@/lib/utils"
 
 import { type CategoryOption, type Product, ProductForm } from "./product-form"
+import { ProductTelegramSettingsSheet } from "./product-telegram-settings-sheet"
 import { ProductPagination, ProductTable } from "./product-table"
 
 const STATUS_FILTERS = [
@@ -351,12 +352,14 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
   }, [])
 
   const [categoryOptions, setCategoryOptions] = useState<CategoryOption[] | null>(null)
+  const [productSettingsOpen, setProductSettingsOpen] = useState(false)
   const [categoryTick, setCategoryTick] = useState(0)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [reordering, setReordering] = useState(false)
 
   const [showVietnamese, setShowVietnamese] = useState(true)
   const [showCategory, setShowCategory] = useState(true)
+  const [showFulfillment, setShowFulfillment] = useState(true)
   const [showPrice, setShowPrice] = useState(true)
   const [showStatus, setShowStatus] = useState(true)
   const [showDisplayOrder, setShowDisplayOrder] = useState(true)
@@ -758,6 +761,16 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
               </Select>
             </div>
             <div className="flex shrink-0 items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                aria-label={t("products.telegramSettings")}
+                title={t("products.telegramSettings")}
+                onClick={() => setProductSettingsOpen(true)}
+              >
+                <Settings2Icon aria-hidden="true" />
+                <span className="hidden lg:inline">{t("products.telegramSettings")}</span>
+              </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger render={<Button variant="outline" className="gap-2" />}>
                   <Columns3Icon data-icon="inline-start" aria-hidden="true" />
@@ -771,6 +784,9 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
                   </DropdownMenuCheckboxItem>
                   <DropdownMenuCheckboxItem checked={showCategory} onCheckedChange={setShowCategory}>
                     {t("products.category")}
+                  </DropdownMenuCheckboxItem>
+                  <DropdownMenuCheckboxItem checked={showFulfillment} onCheckedChange={setShowFulfillment}>
+                    {t("products.fulfillmentColumn")}
                   </DropdownMenuCheckboxItem>
                   <DropdownMenuCheckboxItem checked={showPrice} onCheckedChange={setShowPrice}>
                     {t("products.price")}
@@ -884,6 +900,7 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
                   reordering={reordering}
                   showVietnamese={showVietnamese}
                   showCategory={showCategory}
+                  showFulfillment={showFulfillment}
                   showPrice={showPrice}
                   showStatus={showStatus}
                   showDisplayOrder={showDisplayOrder}
@@ -914,6 +931,12 @@ function ProductManagerForBot({ activeBotId }: { activeBotId: number | null }) {
         </TabsContent>
       </Tabs>
 
+      {productSettingsOpen && activeBotId !== null && (
+        <ProductTelegramSettingsSheet
+          botId={activeBotId}
+          onOpenChange={setProductSettingsOpen}
+        />
+      )}
       {editor && categoryOptions && (
         <ProductForm
           botId={activeBotId}

@@ -5,20 +5,20 @@ import Link from "next/link"
 import {
   BotIcon,
   Building2Icon,
-  ChartBarIcon,
   CircleHelpIcon,
+  ClipboardListIcon,
   DatabaseIcon,
   FileChartColumnIcon,
   FileIcon,
   FolderIcon,
+  KeyRoundIcon,
   LayoutDashboardIcon,
   ListChecksIcon,
-  ListIcon,
   PackageIcon,
   SearchIcon,
   SendIcon,
   Settings2Icon,
-  UsersIcon,
+  WalletIcon,
 } from "lucide-react"
 
 import { useAdminSession } from "@/components/admin-session-provider"
@@ -41,10 +41,14 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar"
 import {
+  bankingPath,
   botSourcePath,
   botsPath,
   categoryPath,
+  customersPath,
+  inventoryPath,
   menuPath,
+  ordersPath,
   productPath,
   setupPath,
   shopContentPath,
@@ -88,6 +92,7 @@ function getNavigation(
         { title: t("nav.botSource"), url: botSourcePath },
         { title: t("nav.shopContent"), url: shopContentPath },
         { title: t("nav.menu"), url: menuPath },
+        { title: t("nav.banking"), url: bankingPath },
       ],
     },
     {
@@ -102,6 +107,24 @@ function getNavigation(
       url: productPath,
       icon: <PackageIcon />,
     },
+    {
+      id: "orders",
+      title: t("nav.orders"),
+      url: ordersPath,
+      icon: <ClipboardListIcon />,
+    },
+    {
+      id: "customers",
+      title: t("nav.customers"),
+      url: customersPath,
+      icon: <WalletIcon />,
+    },
+    {
+      id: "inventory",
+      title: t("nav.inventory"),
+      url: inventoryPath,
+      icon: <KeyRoundIcon />,
+    },
     ...(isSuperAdmin
       ? [
           {
@@ -112,30 +135,6 @@ function getNavigation(
           },
         ]
       : []),
-    {
-      id: "lifecycle",
-      title: t("nav.lifecycle"),
-      url: "#",
-      icon: <ListIcon />,
-    },
-    {
-      id: "analytics",
-      title: t("nav.analytics"),
-      url: "#",
-      icon: <ChartBarIcon />,
-    },
-    {
-      id: "projects",
-      title: t("nav.projects"),
-      url: "#",
-      icon: <FolderIcon />,
-    },
-    {
-      id: "team",
-      title: t("nav.team"),
-      url: "#",
-      icon: <UsersIcon />,
-    },
   ]
 
   return {

@@ -40,7 +40,9 @@
     ".next-e2e-botconfig/types/**/*.ts",
     ".next-e2e-botconfig/dev/types/**/*.ts",
     ".next-e2e-menu/types/**/*.ts",
-    ".next-e2e-menu/dev/types/**/*.ts"
+    ".next-e2e-menu/dev/types/**/*.ts",
+    ".next-e2e-commerce/types/**/*.ts",
+    ".next-e2e-commerce/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"
