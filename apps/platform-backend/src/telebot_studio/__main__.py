@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import logging
 import math
+import os
 from collections.abc import Sequence
 from contextlib import suppress
 
@@ -13,11 +14,16 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from telebot_studio.bot.commands import register_chat_menu
 from telebot_studio.bot.context import DatabaseBotContextLoader
 from telebot_studio.bot.dispatcher import create_dispatcher
-from telebot_studio.bot.runtime import MultiPollingRunner, sync_published_commands
+from telebot_studio.bot.runtime import (
+    MultiPollingRunner,
+    RuntimeTelegramSender,
+    sync_published_commands,
+)
 from telebot_studio.config import (
     load_bot_token,
     load_database_url,
     load_encryption_key,
+    load_environment,
     load_owner_telegram_id,
     load_polling_reconcile_interval,
     load_supplier_sync_interval,
@@ -28,6 +34,9 @@ from telebot_studio.db.engine import database_engine
 from telebot_studio.db.migrations import upgrade_database
 from telebot_studio.db.user_preferences import UserRepository
 from telebot_studio.security.secrets import SecretCipher
+from telebot_studio.store.worker import StoreJobWorker
+from telebot_studio.store.worker_handlers import register_store_job_handlers
+from telebot_studio.suppliers.registry import default_supplier_adapter_factory
 
 logger = logging.getLogger(__name__)
 
@@ -104,13 +113,32 @@ async def _legacy_menu_loop(bot: Bot, repo: BotConfigRepository, interval: float
         await asyncio.sleep(interval)
 
 
+def _has_valid_encryption_key() -> bool:
+    load_environment()
+    raw = os.getenv("APP_ENCRYPTION_KEY", "").strip()
+    if not raw:
+        return False
+    try:
+        SecretCipher(raw)
+    except ValueError:
+        return False
+    return True
+
+
 async def _run_legacy_env(reconcile_interval: float) -> None:
     token = load_bot_token()
     owner_telegram_id = load_owner_telegram_id()
+    commerce_enabled = _has_valid_encryption_key()
+    if not commerce_enabled:
+        logger.warning(
+            "APP_ENCRYPTION_KEY is missing or invalid in legacy-env mode; "
+            "store job worker and commerce remain disabled."
+        )
     try:
         async with database_engine(load_database_url()) as engine, Bot(token) as bot:
             await upgrade_database(engine)
             sessions = async_sessionmaker(engine)
+            cipher = SecretCipher(load_encryption_key()) if commerce_enabled else None
             context_loader = DatabaseBotContextLoader(sessions)
             bot_context = await context_loader.load_bot_context(1)
             dispatcher = create_dispatcher(
@@ -120,19 +148,40 @@ async def _run_legacy_env(reconcile_interval: float) -> None:
                 bot_context=bot_context,
                 context_loader=context_loader if bot_context is not None else None,
                 session_factory=sessions,
+                cipher=cipher,
             )
             profile = await bot.me()
             menu_task = asyncio.create_task(
                 _legacy_menu_loop(bot, BotConfigRepository(sessions), reconcile_interval),
                 name="telebot-legacy-menu",
             )
+            worker_stop = asyncio.Event()
+            worker_task: asyncio.Task[None] | None = None
+            if cipher is not None:
+                store_worker = StoreJobWorker(sessions, bot_id=1)
+                register_store_job_handlers(
+                    store_worker,
+                    sessions,
+                    cipher,
+                    telegram_sender=RuntimeTelegramSender(bots={1: bot}),
+                    supplier_adapter_factory=default_supplier_adapter_factory,
+                )
+                worker_task = asyncio.create_task(
+                    store_worker.run_forever(worker_stop),
+                    name="telebot-legacy-store-worker",
+                )
             logger.info("Connected to @%s (legacy bot_id=1). Starting polling.", profile.username)
             try:
                 await dispatcher.start_polling(bot, close_bot_session=False)
             finally:
+                worker_stop.set()
                 menu_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await menu_task
+                if worker_task is not None:
+                    worker_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await worker_task
     except (TokenValidationError, TelegramUnauthorizedError):
         raise SystemExit("BOT_TOKEN is invalid. Check the token in BotFather.") from None
     except TelegramNetworkError:
@@ -152,12 +201,24 @@ async def _run_multi_polling(
     async with database_engine(database_url) as engine:
         await upgrade_database(engine)
         sessions = async_sessionmaker(engine)
+        store_worker = StoreJobWorker(sessions, bot_id=bot_id)
         runner = MultiPollingRunner(
             sessions,
             cipher,
             bot_id=bot_id,
             reconcile_interval=reconcile_interval,
             supplier_sync_interval=supplier_sync_interval,
+            store_worker=store_worker,
+        )
+        register_store_job_handlers(
+            store_worker,
+            sessions,
+            cipher,
+            telegram_sender=RuntimeTelegramSender(
+                runtime_manager=runner.runtime,
+                session_factory=sessions,
+            ),
+            supplier_adapter_factory=default_supplier_adapter_factory,
         )
         await runner.run_forever()
 
