@@ -162,16 +162,16 @@ class StoreEndToEndTests(IsolatedAsyncioTestCase):
                     text(
                         "INSERT INTO catalog_categories (id, bot_id, name_vi, name_en, is_visible) "
                         "VALUES "
-                        "(10, 1, 'Nhóm 1', 'Cat 1', 1), "
-                        "(20, 2, 'Nhóm 2', 'Cat 2', 1), "
-                        "(30, 3, 'Nhóm 3', 'Cat 3', 1)"
+                        "(10, 1, 'Nhóm 1', 'Cat 1', TRUE), "
+                        "(20, 2, 'Nhóm 2', 'Cat 2', TRUE), "
+                        "(30, 3, 'Nhóm 3', 'Cat 3', TRUE)"
                     )
                 )
                 await conn.execute(
                     text(
                         "INSERT INTO catalog_products "
                         "(id, bot_id, category_id, name_vi, name_en, price_vnd, is_visible) "
-                        "VALUES (100, 1, 10, 'SP Cũ', 'Legacy Self', 50000, 1)"
+                        "VALUES (100, 1, 10, 'SP Cũ', 'Legacy Self', 50000, TRUE)"
                     )
                 )
 

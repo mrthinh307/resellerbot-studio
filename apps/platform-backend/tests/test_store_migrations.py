@@ -5,7 +5,7 @@ from alembic import command
 from alembic.config import Config
 from db_helpers import prepare_test_database
 from sqlalchemy import inspect, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from telebot_studio import config as app_config
@@ -66,7 +66,7 @@ class StoreMigrationsTests(IsolatedAsyncioTestCase):
                 await conn.execute(
                     text(
                         "INSERT INTO catalog_categories (id, bot_id, name_vi, name_en, is_visible) "
-                        "VALUES (10, 1, 'Cat A', 'Cat A', 1), (20, 2, 'Cat B', 'Cat B', 1)"
+                        "VALUES (10, 1, 'Cat A', 'Cat A', TRUE), (20, 2, 'Cat B', 'Cat B', TRUE)"
                     )
                 )
                 await conn.execute(
@@ -83,11 +83,11 @@ class StoreMigrationsTests(IsolatedAsyncioTestCase):
                         "INSERT INTO catalog_products "
                         "(id, bot_id, category_id, source_id, external_product_id, name_vi, name_en, price_vnd, is_visible) "
                         "VALUES "
-                        "(1, 1, 10, NULL, NULL, 'Legacy Self', 'Legacy Self', 50000, 1), "
-                        "(2, 1, 10, 100, 'ext-2', 'Valid Supplier', 'Valid Supplier', 60000, 1), "
-                        "(3, 1, 10, NULL, 'ext-3', 'Detached', 'Detached', 70000, 1), "
-                        "(4, 1, 10, 200, 'ext-4', 'CrossBot Src', 'CrossBot Src', 80000, 1), "
-                        "(5, 2, 20, 200, 'ext-5', 'TenantB Supplier', 'TenantB Supplier', 90000, 1)"
+                        "(1, 1, 10, NULL, NULL, 'Legacy Self', 'Legacy Self', 50000, TRUE), "
+                        "(2, 1, 10, 100, 'ext-2', 'Valid Supplier', 'Valid Supplier', 60000, TRUE), "
+                        "(3, 1, 10, NULL, 'ext-3', 'Detached', 'Detached', 70000, TRUE), "
+                        "(4, 1, 10, 200, 'ext-4', 'CrossBot Src', 'CrossBot Src', 80000, TRUE), "
+                        "(5, 2, 20, 200, 'ext-5', 'TenantB Supplier', 'TenantB Supplier', 90000, TRUE)"
                     )
                 )
 
@@ -224,9 +224,10 @@ class StoreMigrationsTests(IsolatedAsyncioTestCase):
                 "DELETE FROM store_audit_events",
             ):
                 with self.subTest(sql=sql):
-                    with self.assertRaises(IntegrityError):
+                    with self.assertRaises((IntegrityError, ProgrammingError)) as exc_ctx:
                         async with engine.begin() as conn:
                             await conn.execute(text(sql))
+                    self.assertIn("append-only", str(exc_ctx.exception))
 
             # Cross-bot composite FK rejected on inventory_items (bot 2 referencing bot 1 product)
             with self.assertRaises(IntegrityError):
