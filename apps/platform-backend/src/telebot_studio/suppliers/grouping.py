@@ -61,10 +61,10 @@ DIGITAL_AI_GROUPING_PRESET = CategoryGroupingConfig(
             keywords=("antigravity",),
         ),
         CategoryGroupingRule(
-            id="gemini",
-            category_name_vi="✨ Gemini",
-            category_name_en="✨ Gemini",
-            keywords=("gemini",),
+            id="google_one",
+            category_name_vi="☁️ Google One",
+            category_name_en="☁️ Google One",
+            keywords=("gemini", "google one", "gg one"),
         ),
         CategoryGroupingRule(
             id="veo3",
@@ -155,12 +155,6 @@ DIGITAL_AI_GROUPING_PRESET = CategoryGroupingConfig(
             category_name_vi="📬 Outlook",
             category_name_en="📬 Outlook",
             keywords=("outlook",),
-        ),
-        CategoryGroupingRule(
-            id="google_one",
-            category_name_vi="☁️ Google One",
-            category_name_en="☁️ Google One",
-            keywords=("google one", "gg one"),
         ),
         CategoryGroupingRule(
             id="icloud",

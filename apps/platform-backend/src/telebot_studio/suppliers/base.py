@@ -1,10 +1,20 @@
+import logging
 import math
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
-from urllib.parse import urlsplit
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Any, Literal, Protocol
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
+
+_SENSITIVE_QUERY_KEYS: frozenset[str] = frozenset(
+    {"key", "api_key", "apikey", "buyer_key", "token", "access_token", "secret"}
+)
+_URL_QUERY_RE = re.compile(r"https?://[^\s\"'<>]+")
+_ONE = Decimal("1")
+_SANITIZER_FILTER_NAME = "telebot_studio_redact_secret_url"
 
 
 class SupplierError(Exception):
@@ -81,12 +91,58 @@ class SupplierBalance:
     updated_at: str | None = None
 
 
+PurchaseResultStatus = Literal["fulfilled", "accepted", "rejected", "unknown"]
+
+
+@dataclass(frozen=True)
+class PurchaseRequest:
+    idempotency_key: str
+    external_product_id: str
+    quantity: int
+    product_type: str = "account"
+    answers: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class PurchaseResult:
+    status: PurchaseResultStatus
+    external_order_code: str | None = None
+    fulfillment_status: str | None = None
+    actual_cost_amount: str | None = None
+    actual_cost_currency: str | None = None
+    actual_cost_vnd: int | None = None
+    delivered_items: tuple[str, ...] = ()
+    delivered_quantity: int = 0
+    bonus_quantity: int = 0
+    error_code: str | None = None
+    retry_after: int | None = None
+    message: str = ""
+
+
+@dataclass(frozen=True)
+class OrderLookupResult:
+    found: bool
+    external_order_code: str | None = None
+    order_status: str | None = None
+    fulfillment_status: str | None = None
+    actual_cost_amount: str | None = None
+    actual_cost_currency: str | None = None
+    actual_cost_vnd: int | None = None
+    error_code: str | None = None
+
+
 class SupplierAdapter(Protocol):
+    supports_purchase: bool
+
     async def fetch_balance(self) -> SupplierBalance: ...
 
     async def list_products(self) -> list[ExternalSupplierProduct]: ...
 
     async def test_connection(self) -> SupplierBalance: ...
+
+    async def purchase(self, request: PurchaseRequest) -> PurchaseResult: ...
+
+    async def lookup_order(self, order_code: str) -> OrderLookupResult: ...
 
 
 def normalize_supplier_base_url(api_url: str, *, strip_suffixes: Sequence[str] = ()) -> str:
@@ -151,6 +207,103 @@ def to_vnd_amount(amount: float, currency: str, *, usd_to_vnd_rate: int, minimum
     else:
         converted = round(amount)
     return max(minimum, converted)
+
+
+def decimal_to_vnd_amount(
+    amount: str | Decimal | int,
+    currency: str,
+    *,
+    usd_to_vnd_rate: int,
+    minimum: int = 0,
+) -> int:
+    """Convert a supplier monetary amount into integer VND using exact Decimal ROUND_HALF_UP."""
+    if isinstance(amount, bool) or isinstance(amount, float):
+        raise ValueError("amount must be a Decimal, int, or numeric string, not float or bool.")
+    if isinstance(amount, Decimal):
+        dec = amount
+    elif isinstance(amount, int):
+        dec = Decimal(amount)
+    elif isinstance(amount, str):
+        raw = amount.strip()
+        if not raw:
+            raise ValueError("amount must not be empty.")
+        try:
+            dec = Decimal(raw)
+        except InvalidOperation:
+            raise ValueError(f"Invalid decimal amount: {amount!r}.") from None
+    else:
+        raise ValueError("amount must be a Decimal, int, or numeric string.")
+
+    if not dec.is_finite() or dec < 0:
+        raise ValueError("amount must be a finite non-negative number.")
+    if isinstance(usd_to_vnd_rate, bool) or usd_to_vnd_rate <= 0:
+        raise ValueError("usd_to_vnd_rate must be a positive integer.")
+
+    curr = str(currency or "").strip().upper()
+    if curr == "VND":
+        converted = int(dec.quantize(_ONE, rounding=ROUND_HALF_UP))
+    elif curr == "USD":
+        converted = int((dec * Decimal(usd_to_vnd_rate)).quantize(_ONE, rounding=ROUND_HALF_UP))
+    else:
+        raise ValueError(f"Unsupported supplier currency: {currency!r}.")
+    return max(int(minimum), converted)
+
+
+def sanitize_url_for_logs(url: str) -> str:
+    """Strip sensitive query parameters (e.g. ?key=...) from a URL before logging."""
+    try:
+        parts = urlsplit(str(url))
+    except ValueError:
+        return "<invalid-url>"
+    if not parts.query:
+        return str(url)
+    kept = [
+        (k, v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if k.lower() not in _SENSITIVE_QUERY_KEYS
+    ]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept), parts.fragment))
+
+
+def _redact_urls_in_text(value: str) -> str:
+    return _URL_QUERY_RE.sub(lambda match: sanitize_url_for_logs(match.group(0)), value)
+
+
+class _RedactSecretUrlFilter(logging.Filter):
+    name = _SANITIZER_FILTER_NAME
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str) and "?" in record.msg:
+            record.msg = _redact_urls_in_text(record.msg)
+        if record.args:
+            if isinstance(record.args, tuple):
+                record.args = tuple(
+                    _redact_urls_in_text(str(arg))
+                    if isinstance(arg, (str, httpx.URL)) and "?" in str(arg)
+                    else arg
+                    for arg in record.args
+                )
+            elif isinstance(record.args, dict):
+                record.args = {
+                    k: (
+                        _redact_urls_in_text(str(v))
+                        if isinstance(v, (str, httpx.URL)) and "?" in str(v)
+                        else v
+                    )
+                    for k, v in record.args.items()
+                }
+        return True
+
+
+def install_httpx_log_sanitizer() -> None:
+    """Ensure httpx/httpcore loggers never leak secret query parameters such as ?key=..."""
+    httpx_logger = logging.getLogger("httpx")
+    if httpx_logger.level < logging.WARNING:
+        httpx_logger.setLevel(logging.WARNING)
+    for logger_name in ("httpx", "httpcore"):
+        target = logging.getLogger(logger_name)
+        if not any(getattr(f, "name", None) == _SANITIZER_FILTER_NAME for f in target.filters):
+            target.addFilter(_RedactSecretUrlFilter())
 
 
 def validate_supplier_json_response(response: httpx.Response) -> dict[str, Any]:

@@ -4,10 +4,14 @@ import httpx
 
 from telebot_studio.suppliers.base import (
     ExternalSupplierProduct,
+    OrderLookupResult,
+    PurchaseRequest,
+    PurchaseResult,
     SupplierAuthError,
     SupplierBalance,
     SupplierError,
     SupplierNetworkError,
+    SupplierUnsupportedError,
     normalize_supplier_base_url,
     parse_supplier_number,
     to_vnd_amount,
@@ -102,6 +106,8 @@ def _extract_purchase_requirements(item: dict[str, Any]) -> dict[str, Any] | Non
 class InternalSourceV1Adapter:
     """Adapter for Internal Source v1 supplier API (X-Source-Api-Key auth)."""
 
+    supports_purchase: bool = False
+
     def __init__(
         self,
         api_url: str,
@@ -163,6 +169,20 @@ class InternalSourceV1Adapter:
 
     async def test_connection(self) -> SupplierBalance:
         return await self.fetch_balance()
+
+    async def purchase(self, request: PurchaseRequest) -> PurchaseResult:
+        del request
+        raise SupplierUnsupportedError(
+            "Purchase contract not yet verified for internal_source_v1.",
+            code="supplier_purchase_unsupported",
+        )
+
+    async def lookup_order(self, order_code: str) -> OrderLookupResult:
+        del order_code
+        raise SupplierUnsupportedError(
+            "Order lookup contract not yet verified for internal_source_v1.",
+            code="supplier_purchase_unsupported",
+        )
 
     async def list_products(self) -> list[ExternalSupplierProduct]:
         payload = await self._get_json("/internal-source/v1/catalog")
