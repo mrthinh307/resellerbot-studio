@@ -9,11 +9,11 @@ from db_helpers import prepare_test_database
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio.db.bot_config import BotConfigRepository
-from telebot_studio.db.catalog import CatalogRepository
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import (
+from resellerbot_studio.db.bot_config import BotConfigRepository
+from resellerbot_studio.db.catalog import CatalogRepository
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.models import (
     BotInstance,
     BotWallet,
     Order,
@@ -23,10 +23,10 @@ from telebot_studio.db.models import (
     SupplierSource,
     WalletTransaction,
 )
-from telebot_studio.security import SecretCipher, generate_encryption_key
-from telebot_studio.store.scope import StoreScope
-from telebot_studio.store.supplier_orders import SupplierOrderCoordinator
-from telebot_studio.suppliers import (
+from resellerbot_studio.security import SecretCipher, generate_encryption_key
+from resellerbot_studio.store.scope import StoreScope
+from resellerbot_studio.store.supplier_orders import SupplierOrderCoordinator
+from resellerbot_studio.suppliers import (
     OrderLookupResult,
     PurchaseRequest,
     PurchaseResult,
@@ -35,8 +35,8 @@ from telebot_studio.suppliers import (
     provider_supports_purchase,
     sanitize_url_for_logs,
 )
-from telebot_studio.suppliers.canboso import CanbosoV2Adapter
-from telebot_studio.suppliers.internal_source import InternalSourceV1Adapter
+from resellerbot_studio.suppliers.canboso import CanbosoV2Adapter
+from resellerbot_studio.suppliers.internal_source import InternalSourceV1Adapter
 
 SECRET_API_KEY = "tgb_super_secret_buyer_key_123456"
 

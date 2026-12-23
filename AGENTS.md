@@ -2,11 +2,11 @@
 
 ## Project Structure
 
-This repository is evolving from the single-bot **SUPER MAX STORE** into a **commercializable, multi-tenant Telegram Bot Platform (SaaS)** built around a **Bot Core + Plug-in Modules** architecture (starting with the Store module and External Supplier API integration, with **SUPER MAX STORE** operating as Tenant #1 / Bot #1). See the [project context](docs/project-context.md) and [architecture](docs/architecture.md).
+This repository is evolving from the single-bot **SUPER MAX STORE** into **ResellerBot Studio**, a commercializable, multi-tenant Telegram bot platform (SaaS) built around a **Bot Core + Plug-in Modules** architecture (starting with the Store module and External Supplier API integration, with **SUPER MAX STORE** operating as Tenant #1 / Bot #1). See the [project context](docs/project-context.md) and [architecture](docs/architecture.md).
 
 - `apps/platform-backend/` owns the Python package, requirements, Alembic migrations, FastAPI Admin API, and unittest suite.
-- Inside `apps/platform-backend/src/telebot_studio/`, put Telegram handlers in `bot/routers/`, register them in `bot/dispatcher.py`, and keep localized text and keyboards in `bot/localization.py` and `bot/keyboards.py`.
-- Keep SQLAlchemy models and database access in `src/telebot_studio/db/` within the backend. Append revisions under `apps/platform-backend/migrations/versions/` for schema changes and preserve applied revisions.
+- Inside `apps/platform-backend/src/resellerbot_studio/`, put Telegram handlers in `bot/routers/`, register them in `bot/dispatcher.py`, and keep localized text and keyboards in `bot/localization.py` and `bot/keyboards.py`.
+- Keep SQLAlchemy models and database access in `src/resellerbot_studio/db/` within the backend. Append revisions under `apps/platform-backend/migrations/versions/` for schema changes and preserve applied revisions.
 - `apps/admin-web/` owns the Next.js App Router, shadcn/ui components, bilingual Admin Portal UI, and npm lockfile.
 
 ## Local Development
@@ -15,7 +15,7 @@ Use Python 3.13. From the repository root, create the virtual environment with `
 
 - `python -X utf8 -m pip install -e ./apps/platform-backend -r apps/platform-backend/requirements-dev.txt` installs the backend and development dependencies.
 - `python -m pre_commit install` enables local Git hooks.
-- `python -m telebot_studio` applies migrations and starts long polling. Set `BOT_TOKEN` in a local `.env` using `.env.example` as the template. Check for an existing polling process before starting another with the same token.
+- `python -m resellerbot_studio` applies migrations and starts long polling. Set `BOT_TOKEN` in a local `.env` using `.env.example` as the template. Check for an existing polling process before starting another with the same token.
 
 For Admin Web, use Node.js 24 and run `npm ci` and `npm run dev` from `apps/admin-web/`.
 

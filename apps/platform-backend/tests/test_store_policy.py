@@ -2,7 +2,7 @@ import logging
 from decimal import Decimal
 from unittest import TestCase
 
-from telebot_studio.store.money import (
+from resellerbot_studio.store.money import (
     INT64_MAX,
     QUOTE_TTL_SECONDS,
     MoneyQuote,
@@ -12,14 +12,14 @@ from telebot_studio.store.money import (
     quote,
     vnd_from_decimal_amount,
 )
-from telebot_studio.store.requirements import (
+from resellerbot_studio.store.requirements import (
     InvalidRequirementAnswerError,
     UnsupportedRequirementsError,
     mask_requirement_answers,
     normalize_requirements,
     validate_requirement_answers,
 )
-from telebot_studio.store.scope import (
+from resellerbot_studio.store.scope import (
     InvalidStoreScopeError,
     StoreModuleDisabledError,
     StoreScope,
@@ -76,7 +76,7 @@ class StoreMoneyTests(TestCase):
     def test_normalize_base_currency_warns_on_unknown_legacy_values(self) -> None:
         self.assertEqual(normalize_base_currency("locale_default"), "locale_default")
         self.assertEqual(normalize_base_currency("usd_only"), "usd_only")
-        with self.assertLogs("telebot_studio.store.money", level=logging.WARNING) as logs:
+        with self.assertLogs("resellerbot_studio.store.money", level=logging.WARNING) as logs:
             self.assertEqual(normalize_base_currency("EUR"), "locale_default")
         self.assertTrue(any("EUR" in message for message in logs.output))
 

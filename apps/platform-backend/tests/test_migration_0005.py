@@ -12,10 +12,10 @@ from sqlalchemy import text
 from sqlalchemy.engine import URL, Connection
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio import config
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.platform import PlatformRepository, TenantCreateStatus
+from resellerbot_studio import config
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.platform import PlatformRepository, TenantCreateStatus
 
 
 class Migration0005Tests(IsolatedAsyncioTestCase):

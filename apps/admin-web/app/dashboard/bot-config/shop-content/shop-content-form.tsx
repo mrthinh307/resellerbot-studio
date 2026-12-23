@@ -445,7 +445,7 @@ export function ShopContentForm() {
                   maxLength={120}
                   required
                   aria-invalid={Boolean(validationError) && state.shopName.trim().length === 0}
-                  placeholder="My TeleBot Shop"
+                  placeholder={t("shopContent.shopName")}
                 />
               </Field>
 

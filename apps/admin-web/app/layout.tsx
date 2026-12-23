@@ -13,8 +13,8 @@ import "./globals.css"
 const geist = Geist({ subsets: ["latin"], variable: "--font-sans" })
 
 export const metadata: Metadata = {
-    title: "TeleBot Studio | Admin Portal",
-    description: "Multi-tenant admin portal for creating and managing Telegram bots.",
+    title: "ResellerBot Studio | Admin Portal",
+    description: "Manage Telegram storefronts, supplier integrations, and order fulfillment in ResellerBot Studio.",
     robots: { index: false, follow: false },
 }
 

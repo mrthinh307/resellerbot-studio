@@ -12,14 +12,14 @@ from sqlalchemy import select, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio import config
-from telebot_studio.bot.context import BotContext
-from telebot_studio.bot.dispatcher import create_dispatcher
-from telebot_studio.db.catalog import CatalogRepository
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import CatalogCategory, CatalogProduct
-from telebot_studio.user_language import LanguagePreferences
+from resellerbot_studio import config
+from resellerbot_studio.bot.context import BotContext
+from resellerbot_studio.bot.dispatcher import create_dispatcher
+from resellerbot_studio.db.catalog import CatalogRepository
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.models import CatalogCategory, CatalogProduct
+from resellerbot_studio.user_language import LanguagePreferences
 
 OWNER = 2**40
 CUSTOMER = 7

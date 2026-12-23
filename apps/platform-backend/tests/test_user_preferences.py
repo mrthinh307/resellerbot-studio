@@ -4,10 +4,10 @@ from unittest import IsolatedAsyncioTestCase
 from db_helpers import prepare_test_database
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.platform import PlatformRepository
-from telebot_studio.db.user_preferences import UserRepository
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.platform import PlatformRepository
+from resellerbot_studio.db.user_preferences import UserRepository
 
 
 class UserRepositoryTests(IsolatedAsyncioTestCase):

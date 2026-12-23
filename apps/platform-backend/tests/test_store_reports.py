@@ -5,9 +5,9 @@ from db_helpers import prepare_test_database
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import (
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.models import (
     BankEvent,
     BotInstance,
     BotSetting,
@@ -18,9 +18,9 @@ from telebot_studio.db.models import (
     Order,
     StoreJob,
 )
-from telebot_studio.db.store_reports import VN_TZ, operational_health, overview
-from telebot_studio.db.wallets import get_or_create_wallet, post_entry
-from telebot_studio.store.scope import StoreScope
+from resellerbot_studio.db.store_reports import VN_TZ, operational_health, overview
+from resellerbot_studio.db.wallets import get_or_create_wallet, post_entry
+from resellerbot_studio.store.scope import StoreScope
 
 
 class StoreReportsTests(IsolatedAsyncioTestCase):

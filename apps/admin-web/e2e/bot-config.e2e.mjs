@@ -87,7 +87,7 @@ async function saveScreenshot(page, name) {
 }
 
 async function main() {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "telebot-e2e-botconfig-"))
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "resellerbot-e2e-botconfig-"))
   const dbPath = path.join(tempDir, "e2e.db").replace(/\\/g, "/")
   const fernetKey =
     process.env.APP_ENCRYPTION_KEY ||
@@ -103,7 +103,7 @@ async function main() {
       "-X",
       "utf8",
       "-c",
-      `from telebot_studio.admin_api.auth import hash_password; print(hash_password("${TEST_PASSWORD}"))`,
+      `from resellerbot_studio.admin_api.auth import hash_password; print(hash_password("${TEST_PASSWORD}"))`,
     ],
     { cwd: REPO_ROOT, encoding: "utf8" }
   ).trim()

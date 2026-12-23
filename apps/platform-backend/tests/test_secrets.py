@@ -1,6 +1,6 @@
 from unittest import TestCase
 
-from telebot_studio.security import SecretCipher, generate_encryption_key, mask_secret
+from resellerbot_studio.security import SecretCipher, generate_encryption_key, mask_secret
 
 
 class SecretSecurityTests(TestCase):

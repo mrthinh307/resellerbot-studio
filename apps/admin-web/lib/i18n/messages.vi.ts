@@ -153,7 +153,7 @@ const messages = {
   "menu.issue.unavailable_action": "Hành động này không khả dụng với bot đang chọn.",
   "menu.issue.duplicate_id": "Nút trùng mã. Xóa và tạo lại nút.",
   "menu.issue.empty_menu": "Thêm ít nhất một nút hiển thị hoặc tắt menu.",
-  "brand.store": "TeleBot Studio",
+  "brand.store": "ResellerBot Studio",
   "brand.portal": "Cổng quản trị",
   "language.label": "Ngôn ngữ",
   "language.vietnamese": "Tiếng Việt",

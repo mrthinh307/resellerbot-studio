@@ -23,25 +23,25 @@ from aiogram.types import (
 from db_helpers import prepare_test_database
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio.bot.context import (
+from resellerbot_studio.bot.context import (
     BannerFileIdCache,
     BotContext,
     DatabaseBotContextLoader,
     decode_banner_data_url,
 )
-from telebot_studio.bot.dispatcher import create_dispatcher
-from telebot_studio.bot.keyboards import main_menu_keyboard, quick_menu_keyboard
-from telebot_studio.bot.localization import (
+from resellerbot_studio.bot.dispatcher import create_dispatcher
+from resellerbot_studio.bot.keyboards import main_menu_keyboard, quick_menu_keyboard
+from resellerbot_studio.bot.localization import (
     API_DISABLED_TEXT,
     CHANNEL_GATE_TEXT,
     STORE_DISABLED_TEXT,
     language_prompt,
     support_page_text,
 )
-from telebot_studio.db.catalog import CatalogRepository
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import BotInstance, BotSetting, Tenant
+from resellerbot_studio.db.catalog import CatalogRepository
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.models import BotInstance, BotSetting, Tenant
 
 VALID_PNG_B64 = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16).decode("ascii")
 VALID_PNG_DATA_URL = f"data:image/png;base64,{VALID_PNG_B64}"

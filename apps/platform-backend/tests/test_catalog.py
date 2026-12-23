@@ -8,16 +8,16 @@ from db_helpers import prepare_test_database
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio.bot.context import BotContext
-from telebot_studio.bot.dispatcher import create_dispatcher
-from telebot_studio.bot.keyboards import CatalogAction, CatalogButton
-from telebot_studio.bot.localization import STORE_DISABLED_TEXT
-from telebot_studio.db.catalog import CatalogRepository
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import CatalogCategory, CatalogProduct
-from telebot_studio.menu.schemas import CategoryColors
-from telebot_studio.user_language import LanguagePreferences
+from resellerbot_studio.bot.context import BotContext
+from resellerbot_studio.bot.dispatcher import create_dispatcher
+from resellerbot_studio.bot.keyboards import CatalogAction, CatalogButton
+from resellerbot_studio.bot.localization import STORE_DISABLED_TEXT
+from resellerbot_studio.db.catalog import CatalogRepository
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.models import CatalogCategory, CatalogProduct
+from resellerbot_studio.menu.schemas import CategoryColors
+from resellerbot_studio.user_language import LanguagePreferences
 
 
 class CatalogFlowTests(IsolatedAsyncioTestCase):

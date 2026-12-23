@@ -5,7 +5,7 @@ from db_helpers import prepare_test_database
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio.db.checkout import (
+from resellerbot_studio.db.checkout import (
     CheckoutError,
     answer_requirement,
     cancel_checkout,
@@ -15,10 +15,10 @@ from telebot_studio.db.checkout import (
     set_quantity,
     start_checkout,
 )
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.inventory import available_count, import_items
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import (
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.inventory import available_count, import_items
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.models import (
     BotInstance,
     CatalogCategory,
     CatalogProduct,
@@ -29,13 +29,13 @@ from telebot_studio.db.models import (
     SupplierPurchase,
     SupplierSource,
 )
-from telebot_studio.db.orders import get_customer_order, list_customer_orders
-from telebot_studio.db.platform import PlatformRepository
-from telebot_studio.db.wallets import get_balance, post_entry
-from telebot_studio.security.secrets import SecretCipher, generate_encryption_key
-from telebot_studio.store.checkout import CheckoutService
-from telebot_studio.store.orders import CustomerOrderService
-from telebot_studio.store.scope import StoreScope
+from resellerbot_studio.db.orders import get_customer_order, list_customer_orders
+from resellerbot_studio.db.platform import PlatformRepository
+from resellerbot_studio.db.wallets import get_balance, post_entry
+from resellerbot_studio.security.secrets import SecretCipher, generate_encryption_key
+from resellerbot_studio.store.checkout import CheckoutService
+from resellerbot_studio.store.orders import CustomerOrderService
+from resellerbot_studio.store.scope import StoreScope
 
 
 class CheckoutTests(IsolatedAsyncioTestCase):

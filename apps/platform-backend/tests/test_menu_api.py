@@ -6,9 +6,9 @@ from e2e_app_factory import _e2e_supplier_adapter_factory
 from fastapi.testclient import TestClient
 from pwdlib import PasswordHash
 
-from telebot_studio.admin_api.app import create_app
-from telebot_studio.admin_api.settings import AdminSettings
-from telebot_studio.security import generate_encryption_key
+from resellerbot_studio.admin_api.app import create_app
+from resellerbot_studio.admin_api.settings import AdminSettings
+from resellerbot_studio.security import generate_encryption_key
 
 ORIGIN = "http://127.0.0.1:3000"
 

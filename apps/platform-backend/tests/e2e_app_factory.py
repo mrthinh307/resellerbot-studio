@@ -2,10 +2,10 @@ import re
 
 from fastapi import FastAPI, HTTPException
 
-from telebot_studio.admin_api.app import TelegramBotIdentity, create_app
-from telebot_studio.admin_api.settings import load_admin_settings
-from telebot_studio.config import load_database_url
-from telebot_studio.suppliers.base import (
+from resellerbot_studio.admin_api.app import TelegramBotIdentity, create_app
+from resellerbot_studio.admin_api.settings import load_admin_settings
+from resellerbot_studio.config import load_database_url
+from resellerbot_studio.suppliers.base import (
     ExternalSupplierProduct,
     OrderLookupResult,
     PurchaseRequest,

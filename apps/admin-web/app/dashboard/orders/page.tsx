@@ -4,7 +4,7 @@ import { Suspense } from "react"
 import { Skeleton } from "@/components/ui/skeleton"
 import { OrderManager } from "./order-manager"
 
-export const metadata: Metadata = { title: "Orders | TeleBot Studio" }
+export const metadata: Metadata = { title: "Orders | ResellerBot Studio" }
 
 function OrdersLoading() {
   return (

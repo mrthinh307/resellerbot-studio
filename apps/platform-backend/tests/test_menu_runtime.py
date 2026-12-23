@@ -8,13 +8,13 @@ from db_helpers import prepare_test_database
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from test_bot_dynamic_content import VALID_PNG_DATA_URL, _callback_update, _message_update
 
-from telebot_studio.bot.context import DatabaseBotContextLoader
-from telebot_studio.bot.dispatcher import create_dispatcher
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import BotInstance, BotMenu, BotSetting, CatalogCategory
-from telebot_studio.db.user_preferences import UserRepository
-from telebot_studio.menu.templates import menu_template
+from resellerbot_studio.bot.context import DatabaseBotContextLoader
+from resellerbot_studio.bot.dispatcher import create_dispatcher
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.models import BotInstance, BotMenu, BotSetting, CatalogCategory
+from resellerbot_studio.db.user_preferences import UserRepository
+from resellerbot_studio.menu.templates import menu_template
 
 
 def button(identifier, action, **options):

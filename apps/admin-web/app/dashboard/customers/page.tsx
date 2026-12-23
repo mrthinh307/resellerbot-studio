@@ -4,7 +4,7 @@ import { Suspense } from "react"
 import { Skeleton } from "@/components/ui/skeleton"
 import { WalletManager } from "./wallet-manager"
 
-export const metadata: Metadata = { title: "Customers & Wallets | TeleBot Studio" }
+export const metadata: Metadata = { title: "Customers & Wallets | ResellerBot Studio" }
 
 function CustomersLoading() {
   return (

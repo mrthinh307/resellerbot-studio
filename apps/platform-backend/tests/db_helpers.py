@@ -6,7 +6,7 @@ from unittest import TestCase
 from sqlalchemy import text
 from sqlalchemy.engine import URL
 
-from telebot_studio.db.engine import database_engine
+from resellerbot_studio.db.engine import database_engine
 
 # The test runner sets this only for an explicit PostgreSQL run.
 postgres_url: URL | None = None

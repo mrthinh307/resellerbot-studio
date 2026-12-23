@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock, patch
 from aiogram import Bot
 from aiogram.methods import DeleteMyCommands, SetChatMenuButton, SetMyCommands
 
-from telebot_studio.bot.commands import register_chat_menu
-from telebot_studio.menu.templates import menu_template
+from resellerbot_studio.bot.commands import register_chat_menu
+from resellerbot_studio.menu.templates import menu_template
 
 
 class CommandMenuTests(IsolatedAsyncioTestCase):

@@ -5,12 +5,12 @@ from db_helpers import prepare_test_database
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import UserPreference
-from telebot_studio.db.platform import PlatformRepository
-from telebot_studio.db.store_audit import list_store_audit, record_store_audit
-from telebot_studio.db.wallets import (
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.models import UserPreference
+from resellerbot_studio.db.platform import PlatformRepository
+from resellerbot_studio.db.store_audit import list_store_audit, record_store_audit
+from resellerbot_studio.db.wallets import (
     INT64_MAX,
     InsufficientBalanceError,
     WalletConflictError,
@@ -25,8 +25,8 @@ from telebot_studio.db.wallets import (
     post_entry,
     reconcile_wallet_ledger,
 )
-from telebot_studio.store.scope import StoreScope
-from telebot_studio.store.wallet import WalletService
+from resellerbot_studio.store.scope import StoreScope
+from resellerbot_studio.store.wallet import WalletService
 
 
 class WalletLedgerTests(IsolatedAsyncioTestCase):

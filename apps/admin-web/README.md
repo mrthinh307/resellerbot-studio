@@ -1,4 +1,4 @@
-# Telegram Bot Platform Admin Portal
+# ResellerBot Studio Admin Portal
 
 Admin Web uses Next.js App Router, TypeScript, and the official shadcn/ui [Dashboard 01](https://ui.shadcn.com/blocks/dashboard), [Sidebar 07](https://ui.shadcn.com/blocks/sidebar#sidebar-07), and [Login 03](https://ui.shadcn.com/blocks/login#login-03) blocks. It is evolving into the multi-tenant management portal where merchants set up and run Telegram bots from A to Z (bot connection, supplier API sources, shop branding/content, and catalog management), with **SUPER MAX STORE** as Tenant #1 / Bot #1.
 
@@ -13,7 +13,7 @@ The Admin Portal defaults to Vietnamese. Use the language selector on the sign-i
 Use Node.js 24 and Python 3.13. From the repository root, run `make -f Makefile setup` to install dependencies. Run the following command and enter the password you want to use for Admin Web. The prompt hides what you type and prints an Argon2id hash.
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 -c "from getpass import getpass; from telebot_studio.admin_api.auth import hash_password; print(hash_password(getpass('Admin Web password: ')))"
+.\.venv\Scripts\python.exe -X utf8 -c "from getpass import getpass; from resellerbot_studio.admin_api.auth import hash_password; print(hash_password(getpass('Admin Web password: ')))"
 ```
 
 In the root `.env`, set your login email and paste the full hash. Use the configured `OWNER_TELEGRAM_ID` to identify the store owner in the audit log.

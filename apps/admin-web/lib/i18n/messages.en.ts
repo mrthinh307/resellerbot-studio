@@ -155,7 +155,7 @@ const messages = {
   "menu.issue.unavailable_action": "This action is unavailable for this bot.",
   "menu.issue.duplicate_id": "Duplicate button ID. Remove and recreate this button.",
   "menu.issue.empty_menu": "Add a visible button or disable this menu.",
-  "brand.store": "TeleBot Studio",
+  "brand.store": "ResellerBot Studio",
   "brand.portal": "Admin Portal",
   "language.label": "Language",
   "language.vietnamese": "Tiếng Việt",

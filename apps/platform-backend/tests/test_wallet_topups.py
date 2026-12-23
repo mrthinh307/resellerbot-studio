@@ -4,14 +4,14 @@ from unittest import IsolatedAsyncioTestCase
 from db_helpers import prepare_test_database
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio.db.banking import TopupError, save_bank_settings
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.platform import PlatformRepository
-from telebot_studio.db.wallets import get_wallet
-from telebot_studio.security.secrets import SecretCipher, generate_encryption_key
-from telebot_studio.store.scope import StoreScope
-from telebot_studio.store.topups import TOPUP_TTL_SECONDS, create_topup, get_topup_status
+from resellerbot_studio.db.banking import TopupError, save_bank_settings
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.platform import PlatformRepository
+from resellerbot_studio.db.wallets import get_wallet
+from resellerbot_studio.security.secrets import SecretCipher, generate_encryption_key
+from resellerbot_studio.store.scope import StoreScope
+from resellerbot_studio.store.topups import TOPUP_TTL_SECONDS, create_topup, get_topup_status
 
 
 class WalletTopupsTests(IsolatedAsyncioTestCase):

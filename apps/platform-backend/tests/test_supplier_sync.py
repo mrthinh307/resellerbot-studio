@@ -15,24 +15,24 @@ from pwdlib import PasswordHash
 from sqlalchemy import inspect, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio import __main__ as cli_main
-from telebot_studio import config as app_config
-from telebot_studio.admin_api.app import create_app
-from telebot_studio.admin_api.settings import AdminSettings
-from telebot_studio.bot.context import BotContext
-from telebot_studio.bot.dispatcher import create_dispatcher
-from telebot_studio.bot.runtime import BotRuntimeManager, MultiPollingRunner
-from telebot_studio.catalog_admin import (
+from resellerbot_studio import __main__ as cli_main
+from resellerbot_studio import config as app_config
+from resellerbot_studio.admin_api.app import create_app
+from resellerbot_studio.admin_api.settings import AdminSettings
+from resellerbot_studio.bot.context import BotContext
+from resellerbot_studio.bot.dispatcher import create_dispatcher
+from resellerbot_studio.bot.runtime import BotRuntimeManager, MultiPollingRunner
+from resellerbot_studio.catalog_admin import (
     CategoryChange,
     CategoryOperation,
     ProductChange,
     ProductOperation,
 )
-from telebot_studio.db.bot_config import BotConfigRepository, SupplierSourceResultStatus
-from telebot_studio.db.catalog import CatalogRepository, ProductSaveStatus
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import (
+from resellerbot_studio.db.bot_config import BotConfigRepository, SupplierSourceResultStatus
+from resellerbot_studio.db.catalog import CatalogRepository, ProductSaveStatus
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.models import (
     BotInstance,
     BotSetting,
     CatalogAdminAudit,
@@ -40,9 +40,9 @@ from telebot_studio.db.models import (
     CatalogProduct,
     PlatformUser,
 )
-from telebot_studio.security import generate_encryption_key
-from telebot_studio.security.secrets import SecretCipher
-from telebot_studio.suppliers.base import (
+from resellerbot_studio.security import generate_encryption_key
+from resellerbot_studio.security.secrets import SecretCipher
+from resellerbot_studio.suppliers.base import (
     ExternalSupplierProduct,
     SupplierAuthError,
     SupplierBalance,
@@ -50,8 +50,8 @@ from telebot_studio.suppliers.base import (
     SupplierNetworkError,
     SupplierRateLimitError,
 )
-from telebot_studio.suppliers.canboso import CanbosoV2Adapter
-from telebot_studio.suppliers.grouping import (
+from resellerbot_studio.suppliers.canboso import CanbosoV2Adapter
+from resellerbot_studio.suppliers.grouping import (
     DIGITAL_AI_GROUPING_PRESET,
     CategoryGroupingConfig,
     CategoryGroupingRule,
@@ -59,14 +59,14 @@ from telebot_studio.suppliers.grouping import (
     match_grouping_rule,
     parse_grouping_config,
 )
-from telebot_studio.suppliers.internal_source import InternalSourceV1Adapter
-from telebot_studio.suppliers.pricing import calculate_reseller_price_vnd
-from telebot_studio.suppliers.registry import (
+from resellerbot_studio.suppliers.internal_source import InternalSourceV1Adapter
+from resellerbot_studio.suppliers.pricing import calculate_reseller_price_vnd
+from resellerbot_studio.suppliers.registry import (
     candidate_providers_for_detection,
     detect_supplier_provider,
 )
-from telebot_studio.suppliers.sync import SupplierSyncService
-from telebot_studio.user_language import LanguagePreferences
+from resellerbot_studio.suppliers.sync import SupplierSyncService
+from resellerbot_studio.user_language import LanguagePreferences
 
 ORIGIN = "http://127.0.0.1:3000"
 HEADERS = {"Origin": ORIGIN}

@@ -9,11 +9,11 @@ from db_helpers import prepare_test_database
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio.bot.context import BotContext, DatabaseBotContextLoader
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.inventory import derive_inventory_hmac_key, import_items, reserve_items
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import (
+from resellerbot_studio.bot.context import BotContext, DatabaseBotContextLoader
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.inventory import derive_inventory_hmac_key, import_items, reserve_items
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.models import (
     BankEvent,
     BotInstance,
     BotSetting,
@@ -28,11 +28,11 @@ from telebot_studio.db.models import (
     UserPreference,
     WalletTransaction,
 )
-from telebot_studio.db.platform import PlatformRepository
-from telebot_studio.db.store_jobs import enqueue
-from telebot_studio.db.wallets import get_balance, get_or_create_wallet, post_entry
-from telebot_studio.security.secrets import SecretCipher
-from telebot_studio.store.fulfillment import (
+from resellerbot_studio.db.platform import PlatformRepository
+from resellerbot_studio.db.store_jobs import enqueue
+from resellerbot_studio.db.wallets import get_balance, get_or_create_wallet, post_entry
+from resellerbot_studio.security.secrets import SecretCipher
+from resellerbot_studio.store.fulfillment import (
     FulfillmentConflictError,
     FulfillmentValidationError,
     complete_order,
@@ -41,7 +41,7 @@ from telebot_studio.store.fulfillment import (
     reconcile_supplier_order,
     resend_delivery,
 )
-from telebot_studio.store.notifications import (
+from resellerbot_studio.store.notifications import (
     chunk_telegram_text,
     deliver_order_telegram,
     notify_customer_event,
@@ -49,11 +49,11 @@ from telebot_studio.store.notifications import (
     render_completion_html_chunks,
     render_completion_message,
 )
-from telebot_studio.store.refunds import refund_order
-from telebot_studio.store.scope import StoreScope
-from telebot_studio.store.worker import StoreJobWorker
-from telebot_studio.store.worker_handlers import register_store_job_handlers
-from telebot_studio.suppliers.base import OrderLookupResult, PurchaseRequest, PurchaseResult
+from resellerbot_studio.store.refunds import refund_order
+from resellerbot_studio.store.scope import StoreScope
+from resellerbot_studio.store.worker import StoreJobWorker
+from resellerbot_studio.store.worker_handlers import register_store_job_handlers
+from resellerbot_studio.suppliers.base import OrderLookupResult, PurchaseRequest, PurchaseResult
 
 TEST_KEY = Fernet.generate_key().decode("ascii")
 

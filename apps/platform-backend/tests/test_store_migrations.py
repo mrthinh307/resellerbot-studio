@@ -8,16 +8,16 @@ from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio import config as app_config
-from telebot_studio.db.bot_config import BotConfigRepository, SupplierSourceResultStatus
-from telebot_studio.db.catalog import (
+from resellerbot_studio import config as app_config
+from resellerbot_studio.db.bot_config import BotConfigRepository, SupplierSourceResultStatus
+from resellerbot_studio.db.catalog import (
     CatalogRepository,
     CategoryDeleteResult,
     ProductDeleteResult,
 )
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import LATEST_MIGRATION_REVISION, upgrade_database
-from telebot_studio.db.models import (
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import LATEST_MIGRATION_REVISION, upgrade_database
+from resellerbot_studio.db.models import (
     BankEvent,
     BotBankSetting,
     BotWallet,
@@ -30,7 +30,7 @@ from telebot_studio.db.models import (
     WalletTopup,
     WalletTransaction,
 )
-from telebot_studio.db.platform import BotDeleteStatus, PlatformRepository
+from resellerbot_studio.db.platform import BotDeleteStatus, PlatformRepository
 
 
 def _upgrade_to(sync_conn, revision: str) -> None:

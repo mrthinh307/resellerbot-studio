@@ -25,19 +25,19 @@ from pwdlib import PasswordHash
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio import __main__ as cli_main
-from telebot_studio import config as app_config
-from telebot_studio.admin_api.app import TelegramBotIdentity, create_app
-from telebot_studio.admin_api.settings import AdminSettings
-from telebot_studio.bot.runtime import BotRuntimeManager, MultiPollingRunner
-from telebot_studio.db.bot_config import BotConfigRepository
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import BotInstance, BotMenu
-from telebot_studio.db.user_preferences import UserRepository
-from telebot_studio.menu.templates import menu_template
-from telebot_studio.security import generate_encryption_key
-from telebot_studio.security.secrets import SecretCipher
+from resellerbot_studio import __main__ as cli_main
+from resellerbot_studio import config as app_config
+from resellerbot_studio.admin_api.app import TelegramBotIdentity, create_app
+from resellerbot_studio.admin_api.settings import AdminSettings
+from resellerbot_studio.bot.runtime import BotRuntimeManager, MultiPollingRunner
+from resellerbot_studio.db.bot_config import BotConfigRepository
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.models import BotInstance, BotMenu
+from resellerbot_studio.db.user_preferences import UserRepository
+from resellerbot_studio.menu.templates import menu_template
+from resellerbot_studio.security import generate_encryption_key
+from resellerbot_studio.security.secrets import SecretCipher
 
 ORIGIN = "http://127.0.0.1:3000"
 ADMIN_HEADERS = {"Origin": ORIGIN}

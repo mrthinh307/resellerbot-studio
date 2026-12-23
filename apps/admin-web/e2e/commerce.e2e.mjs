@@ -87,8 +87,8 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.models import (
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.models import (
     BankEvent,
     BotInstance,
     BotSetting,
@@ -98,9 +98,9 @@ from telebot_studio.db.models import (
     SupplierSource,
     UserPreference,
 )
-from telebot_studio.db.wallets import get_or_create_wallet, post_entry
-from telebot_studio.security.secrets import SecretCipher
-from telebot_studio.store.scope import StoreScope
+from resellerbot_studio.db.wallets import get_or_create_wallet, post_entry
+from resellerbot_studio.security.secrets import SecretCipher
+from resellerbot_studio.store.scope import StoreScope
 
 async def main():
     db_url = ${JSON.stringify(dbUrl)}
@@ -375,7 +375,7 @@ asyncio.run(main())
 }
 
 async function main() {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "telebot-e2e-commerce-"))
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "resellerbot-e2e-commerce-"))
   const dbPath = path.join(tempDir, "e2e.db").replace(/\\/g, "/")
   const dbUrl = `sqlite+aiosqlite:///${dbPath}`
   const fernetKey =
@@ -392,7 +392,7 @@ async function main() {
       "-X",
       "utf8",
       "-c",
-      `from telebot_studio.admin_api.auth import hash_password; print(hash_password("${TEST_PASSWORD}"))`,
+      `from resellerbot_studio.admin_api.auth import hash_password; print(hash_password("${TEST_PASSWORD}"))`,
     ],
     { cwd: REPO_ROOT, encoding: "utf8" },
   ).trim()

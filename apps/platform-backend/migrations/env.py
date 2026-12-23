@@ -4,9 +4,9 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy.engine import Connection
 
-from telebot_studio.config import load_database_url, normalize_database_url_obj
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.models import Base
+from resellerbot_studio.config import load_database_url, normalize_database_url_obj
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.models import Base
 
 config = context.config
 
