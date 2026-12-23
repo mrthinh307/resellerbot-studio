@@ -151,7 +151,7 @@ export function ProductForm({
 
   const trimmedPrice = priceVnd.trim()
   const parsedPrice = /^\d+$/.test(trimmedPrice) ? Number(trimmedPrice) : NaN
-  const hasValidPrice = Number.isSafeInteger(parsedPrice) && parsedPrice >= 1
+  const hasValidPrice = Number.isSafeInteger(parsedPrice) && parsedPrice >= 0
 
   function applyEmoji(
     currentValue: string,
@@ -431,7 +431,7 @@ export function ProductForm({
                     id="product-price-vnd"
                     name="price_vnd"
                     type="number"
-                    min={1}
+                    min={0}
                     step={1}
                     disabled={saving || isPriceLocked}
                     readOnly={isPriceLocked}
