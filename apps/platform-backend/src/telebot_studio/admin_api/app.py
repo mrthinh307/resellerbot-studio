@@ -739,7 +739,7 @@ class ProductForm(BaseModel):
     name_en: str
     description_vi: str = ""
     description_en: str = ""
-    price_vnd: StrictInt = Field(ge=1, le=2**63 - 1)
+    price_vnd: StrictInt = Field(ge=0, le=2**63 - 1)
     sort_order: StrictInt = Field(default=0, ge=0, le=2**31 - 1)
     pricing_mode: Literal["manual", "markup"] | None = None
     stock_quantity: StrictInt | None = Field(default=None, ge=0, le=2**31 - 1)

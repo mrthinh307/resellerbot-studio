@@ -1,11 +1,12 @@
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from telebot_studio.config import load_usd_to_vnd_rate
+from telebot_studio.db.banking import ensure_utc
 from telebot_studio.db.checkout import CheckoutError, confirm_wallet_purchase
-from telebot_studio.db.models import WalletTopup
+from telebot_studio.db.models import CheckoutSession, WalletTopup
 from telebot_studio.db.store_jobs import JobClaim, JobOutcome, enqueue
 from telebot_studio.security.secrets import SecretCipher
 from telebot_studio.store.fulfillment import complete_order_in_session, fulfill_inventory_order
@@ -42,7 +43,7 @@ def register_store_job_handlers(
     telegram_sender: TelegramSender | None = None,
     supplier_adapter_factory: SupplierAdapterFactory | None = None,
 ) -> None:
-    """Register all 6 durable Store job handlers on a StoreJobWorker instance."""
+    """Register all 8 durable Store job handlers on a StoreJobWorker instance."""
     coordinator = SupplierOrderCoordinator(
         session_factory,
         cipher,
@@ -206,6 +207,57 @@ def register_store_job_handlers(
             )
         return JobOutcome(status="completed")
 
+    async def _handle_topup_expire(scope: StoreScope, claim: JobClaim) -> JobOutcome:
+        topup_id = _parse_order_id(claim.ref_id)
+        if topup_id is None:
+            return JobOutcome(status="cancelled", error_code="invalid_job_ref")
+        now = datetime.now(UTC)
+        async with session_factory.begin() as session:
+            topup = await session.scalar(
+                select(WalletTopup)
+                .where(
+                    WalletTopup.bot_id == scope.bot_id,
+                    WalletTopup.id == topup_id,
+                )
+                .with_for_update()
+            )
+            if topup is None:
+                return JobOutcome(status="cancelled", error_code="topup_not_found")
+            if topup.status != "pending":
+                return JobOutcome(status="completed")
+            expires_at = ensure_utc(topup.expires_at)
+            if expires_at > now:
+                return JobOutcome(
+                    status="retry",
+                    error_code="not_yet_expired",
+                    retry_after_seconds=max(1.0, (expires_at - now).total_seconds()),
+                )
+            if topup.request_key.startswith("paynow:"):
+                confirmation_id = topup.request_key.removeprefix("paynow:")
+                cs = await session.scalar(
+                    select(CheckoutSession).where(
+                        CheckoutSession.bot_id == scope.bot_id,
+                        CheckoutSession.confirmation_id == confirmation_id,
+                        CheckoutSession.telegram_user_id == topup.telegram_user_id,
+                    )
+                )
+                if cs is not None and cs.status in {"confirmed", "cancelled"}:
+                    topup.status = "cancelled"
+                    return JobOutcome(status="completed")
+                if cs is not None and cs.status == "draft":
+                    cs.status = "expired"
+                    cs.updated_at = now
+            topup.status = "expired"
+            await enqueue(
+                session,
+                scope,
+                kind="telegram_notify_customer",
+                ref_id=f"topup_expired:{topup.id}",
+                dedup_key=f"notify:topup_expired:{topup.id}",
+                available_at=now,
+            )
+        return JobOutcome(status="completed")
+
     worker.register_handler("supplier_purchase", _handle_supplier_purchase)
     worker.register_handler("supplier_reconcile", _handle_supplier_reconcile)
     worker.register_handler("inventory_deliver", _handle_inventory_deliver)
@@ -213,6 +265,7 @@ def register_store_job_handlers(
     worker.register_handler("telegram_notify_customer", _handle_notify_customer)
     worker.register_handler("telegram_notify_owner", _handle_notify_owner)
     worker.register_handler("checkout_auto_pay", _handle_checkout_auto_pay)
+    worker.register_handler("topup_expire", _handle_topup_expire)
 
 
 __all__ = ["register_store_job_handlers"]
