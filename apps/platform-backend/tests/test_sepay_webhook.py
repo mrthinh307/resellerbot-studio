@@ -13,22 +13,22 @@ from fastapi import FastAPI
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio.admin_api.banking import install_banking_routes
-from telebot_studio.db.banking import save_bank_settings
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import BankEvent, BotInstance, StoreJob, WalletTopup
-from telebot_studio.db.wallets import get_balance, list_entries
-from telebot_studio.security.secrets import SecretCipher, generate_encryption_key
-from telebot_studio.store.scope import StoreScope
-from telebot_studio.store.sepay import (
+from resellerbot_studio.admin_api.banking import install_banking_routes
+from resellerbot_studio.db.banking import save_bank_settings
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.models import BankEvent, BotInstance, StoreJob, WalletTopup
+from resellerbot_studio.db.wallets import get_balance, list_entries
+from resellerbot_studio.security.secrets import SecretCipher, generate_encryption_key
+from resellerbot_studio.store.scope import StoreScope
+from resellerbot_studio.store.sepay import (
     MAX_WEBHOOK_BODY_BYTES,
     VN_TZ,
     WebhookAuthError,
     process_sepay_webhook,
     verify_sepay_signature,
 )
-from telebot_studio.store.topups import create_topup
+from resellerbot_studio.store.topups import create_topup
 
 
 def _sign(raw_body: bytes, secret: str, ts: int, *, prefix: bool = False) -> tuple[str, str]:

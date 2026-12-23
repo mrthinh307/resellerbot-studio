@@ -6,20 +6,20 @@ from db_helpers import prepare_test_database
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio.catalog_admin import (
+from resellerbot_studio.catalog_admin import (
     CategoryChange,
     CategoryOperation,
     ProductChange,
     ProductOperation,
 )
-from telebot_studio.db.catalog import (
+from resellerbot_studio.db.catalog import (
     CatalogRepository,
     CategoryDeleteResult,
     ProductDeleteResult,
     ProductSaveStatus,
 )
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.inventory import (
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.inventory import (
     MAX_IMPORT_LINES,
     MAX_LINE_BYTES,
     InventoryInsufficientError,
@@ -33,8 +33,8 @@ from telebot_studio.db.inventory import (
     release_reserved_items,
     reserve_items,
 )
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import (
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.models import (
     BotInstance,
     CatalogCategory,
     CatalogProduct,
@@ -43,12 +43,12 @@ from telebot_studio.db.models import (
     StoreAuditEvent,
     SupplierSource,
 )
-from telebot_studio.db.platform import PlatformRepository
-from telebot_studio.db.wallets import get_or_create_wallet
-from telebot_studio.security.secrets import SecretCipher, generate_encryption_key
-from telebot_studio.store.inventory import InventoryService
-from telebot_studio.store.scope import StoreScope
-from telebot_studio.suppliers.sync import ensure_detached_products_unconfigured
+from resellerbot_studio.db.platform import PlatformRepository
+from resellerbot_studio.db.wallets import get_or_create_wallet
+from resellerbot_studio.security.secrets import SecretCipher, generate_encryption_key
+from resellerbot_studio.store.inventory import InventoryService
+from resellerbot_studio.store.scope import StoreScope
+from resellerbot_studio.suppliers.sync import ensure_detached_products_unconfigured
 
 
 class InventoryTests(IsolatedAsyncioTestCase):

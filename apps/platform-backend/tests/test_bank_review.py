@@ -9,24 +9,24 @@ from db_helpers import prepare_test_database
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio.db.banking import (
+from resellerbot_studio.db.banking import (
     BankEventConflictError,
     list_bank_events,
     save_bank_settings,
 )
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import BotInstance, StoreJob, UserPreference, WalletTopup
-from telebot_studio.db.store_audit import list_store_audit
-from telebot_studio.db.wallets import get_balance, list_entries
-from telebot_studio.security.secrets import SecretCipher, generate_encryption_key
-from telebot_studio.store.scope import StoreScope
-from telebot_studio.store.sepay import (
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.models import BotInstance, StoreJob, UserPreference, WalletTopup
+from resellerbot_studio.db.store_audit import list_store_audit
+from resellerbot_studio.db.wallets import get_balance, list_entries
+from resellerbot_studio.security.secrets import SecretCipher, generate_encryption_key
+from resellerbot_studio.store.scope import StoreScope
+from resellerbot_studio.store.sepay import (
     VN_TZ,
     process_sepay_webhook,
     resolve_bank_event,
 )
-from telebot_studio.store.topups import create_topup
+from resellerbot_studio.store.topups import create_topup
 
 
 def _send_inputs(

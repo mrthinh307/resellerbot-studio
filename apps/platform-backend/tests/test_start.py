@@ -5,10 +5,10 @@ from aiogram import Bot
 from aiogram.methods import SendMessage
 from aiogram.types import ReplyKeyboardMarkup
 
-from telebot_studio.bot.context import BotContext
-from telebot_studio.bot.dispatcher import create_dispatcher
-from telebot_studio.bot.localization import main_menu_text
-from telebot_studio.db.catalog import CatalogRepository
+from resellerbot_studio.bot.context import BotContext
+from resellerbot_studio.bot.dispatcher import create_dispatcher
+from resellerbot_studio.bot.localization import main_menu_text
+from resellerbot_studio.db.catalog import CatalogRepository
 
 TEST_CONTEXT = BotContext(shop_name="Alpha Store", tagline="Instant digital delivery")
 

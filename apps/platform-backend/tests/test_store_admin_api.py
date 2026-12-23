@@ -10,11 +10,11 @@ from pwdlib import PasswordHash
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio.admin_api.app import create_app
-from telebot_studio.admin_api.settings import AdminSettings
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import (
+from resellerbot_studio.admin_api.app import create_app
+from resellerbot_studio.admin_api.settings import AdminSettings
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.models import (
     CatalogCategory,
     CatalogProduct,
     Order,
@@ -23,10 +23,10 @@ from telebot_studio.db.models import (
     SupplierSource,
     UserPreference,
 )
-from telebot_studio.db.platform import PlatformRepository
-from telebot_studio.db.wallets import get_or_create_wallet, post_entry
-from telebot_studio.security.secrets import SecretCipher
-from telebot_studio.store.scope import StoreScope
+from resellerbot_studio.db.platform import PlatformRepository
+from resellerbot_studio.db.wallets import get_or_create_wallet, post_entry
+from resellerbot_studio.security.secrets import SecretCipher
+from resellerbot_studio.store.scope import StoreScope
 
 ORIGIN = "http://127.0.0.1:3000"
 HEADERS = {"Origin": ORIGIN}

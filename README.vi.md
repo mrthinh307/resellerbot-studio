@@ -1,8 +1,8 @@
-# Nền tảng TeleBot Studio
+# Nền tảng ResellerBot Studio
 
 [English](README.md)
 
-Dự án đang được chuyển đổi từ bot bán hàng đơn lẻ **SUPER MAX STORE** thành **nền tảng tạo & vận hành Telegram Bot có thể thương mại hóa (SaaS)**, cho phép người dùng vào Admin Portal tự thiết lập bot từ A–Z (kết nối BotFather, tùy biến thông tin & nội dung bot, đấu nối API bot nguồn bên ngoài, quản lý danh mục, sản phẩm và đơn hàng). **SUPER MAX STORE** đóng vai trò là **Tenant #1 / Bot #1** vận hành trên nền tảng.
+**ResellerBot Studio** là nền tảng SaaS cho nhiều cửa hàng thiết lập và vận hành bot bán hàng trên Telegram, cho phép người dùng vào Admin Portal tự thiết lập bot từ A–Z (kết nối BotFather, tùy biến thông tin & nội dung bot, đấu nối API bot nguồn bên ngoài, quản lý danh mục, sản phẩm và đơn hàng). **SUPER MAX STORE** đóng vai trò là **Tenant #1 / Bot #1** vận hành trên nền tảng.
 
 ## Tài liệu dự án
 
@@ -44,10 +44,12 @@ py -3.13 -m venv .venv
 
 Trên macOS hoặc Linux, dùng `python3.13 -m venv .venv` và chạy các lệnh tiếp theo bằng `.venv/bin/python`.
 
+Khi nâng cấp bản cài đặt hiện có, gỡ gói `telebot-studio` khỏi môi trường ảo, chạy lại lệnh cài đặt ở trên và chuyển các lệnh khởi động tùy chỉnh sang `resellerbot_studio`.
+
 Nếu chưa có `.env`, sao chép `.env.example` thành `.env` ở gốc repo rồi điền `DATABASE_URL` (PostgreSQL / NeonDB), `APP_ENCRYPTION_KEY` và `BOT_TOKEN` từ BotFather. Bot áp dụng migration Alembic của backend trước khi bắt đầu polling.
 
 ```powershell
-.\.venv\Scripts\python.exe -m telebot_studio
+.\.venv\Scripts\python.exe -m resellerbot_studio
 ```
 
 ### Admin Web

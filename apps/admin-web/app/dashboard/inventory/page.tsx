@@ -4,7 +4,7 @@ import { Suspense } from "react"
 import { Skeleton } from "@/components/ui/skeleton"
 import { InventoryManager } from "./inventory-manager"
 
-export const metadata: Metadata = { title: "Inventory | TeleBot Studio" }
+export const metadata: Metadata = { title: "Inventory | ResellerBot Studio" }
 
 function InventoryLoading() {
   return (

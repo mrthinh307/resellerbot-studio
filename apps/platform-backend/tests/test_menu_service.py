@@ -2,9 +2,9 @@ from unittest import TestCase
 
 from pydantic import ValidationError
 
-from telebot_studio.menu.schemas import MenuConfig
-from telebot_studio.menu.service import menu_issues, render_welcome
-from telebot_studio.menu.templates import menu_template
+from resellerbot_studio.menu.schemas import MenuConfig
+from resellerbot_studio.menu.service import menu_issues, render_welcome
+from resellerbot_studio.menu.templates import menu_template
 
 
 class MenuServiceTests(TestCase):

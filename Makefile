@@ -38,10 +38,10 @@ setup: $(VENV_PYTHON)
 	$(NPM) --prefix "$(WEB)" ci
 
 bot:
-	$(PYTHON) -m telebot_studio
+	$(PYTHON) -m resellerbot_studio
 
 api:
-	$(PYTHON) -m uvicorn telebot_studio.admin_api.app:create_default_app --factory --host 127.0.0.1 --port 8000 --reload --reload-dir "$(BACKEND)/src" --no-access-log
+	$(PYTHON) -m uvicorn resellerbot_studio.admin_api.app:create_default_app --factory --host 127.0.0.1 --port 8000 --reload --reload-dir "$(BACKEND)/src" --no-access-log
 
 web:
 	$(NPM) --prefix "$(WEB)" run dev -- --hostname 127.0.0.1 --port $(PORT)

@@ -6,8 +6,8 @@ from db_helpers import prepare_test_database
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio.admin_api.banking import install_banking_routes
-from telebot_studio.db.banking import (
+from resellerbot_studio.admin_api.banking import install_banking_routes
+from resellerbot_studio.db.banking import (
     BankAccountInUseError,
     BankingError,
     BankSettingsConflictError,
@@ -15,14 +15,14 @@ from telebot_studio.db.banking import (
     normalize_bank_account,
     save_bank_settings,
 )
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import BotInstance
-from telebot_studio.db.platform import PlatformRepository
-from telebot_studio.db.store_audit import list_store_audit
-from telebot_studio.security.secrets import SecretCipher, generate_encryption_key
-from telebot_studio.store.scope import StoreScope
-from telebot_studio.store.topups import create_topup
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.models import BotInstance
+from resellerbot_studio.db.platform import PlatformRepository
+from resellerbot_studio.db.store_audit import list_store_audit
+from resellerbot_studio.security.secrets import SecretCipher, generate_encryption_key
+from resellerbot_studio.store.scope import StoreScope
+from resellerbot_studio.store.topups import create_topup
 
 
 class BankSettingsTests(IsolatedAsyncioTestCase):

@@ -3,8 +3,8 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
-from telebot_studio import config
-from telebot_studio.security import generate_encryption_key
+from resellerbot_studio import config
+from resellerbot_studio.security import generate_encryption_key
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -35,7 +35,7 @@ class WorkspaceConfigurationTests(TestCase):
         self.assertEqual(connect_args["statement_cache_size"], 0)
         self.assertIsInstance(connect_args["ssl"], ssl.SSLContext)
 
-        local_pg = "postgresql://postgres:postgres@127.0.0.1:5432/telebot_test?sslmode=disable"
+        local_pg = "postgresql://postgres:postgres@127.0.0.1:5432/resellerbot_test?sslmode=disable"
         local_url, local_args = config.normalize_database_url(local_pg)
         self.assertEqual(local_url.drivername, "postgresql+asyncpg")
         self.assertEqual(dict(local_url.query), {})

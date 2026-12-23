@@ -15,13 +15,13 @@ from db_helpers import prepare_test_database
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio.bot.context import DatabaseBotContextLoader
-from telebot_studio.bot.dispatcher import create_dispatcher
-from telebot_studio.bot.keyboards import product_buy_keyboard
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.inventory import import_items
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import (
+from resellerbot_studio.bot.context import DatabaseBotContextLoader
+from resellerbot_studio.bot.dispatcher import create_dispatcher
+from resellerbot_studio.bot.keyboards import product_buy_keyboard
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.inventory import import_items
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.models import (
     BotBankSetting,
     BotInstance,
     BotSetting,
@@ -33,13 +33,13 @@ from telebot_studio.db.models import (
     SupplierSource,
     WalletTopup,
 )
-from telebot_studio.db.user_preferences import UserRepository
-from telebot_studio.db.wallets import get_balance, post_entry
-from telebot_studio.security.secrets import SecretCipher, generate_encryption_key
-from telebot_studio.store.scope import StoreScope
-from telebot_studio.store.sepay import process_sepay_webhook
-from telebot_studio.store.worker import StoreJobWorker
-from telebot_studio.store.worker_handlers import register_store_job_handlers
+from resellerbot_studio.db.user_preferences import UserRepository
+from resellerbot_studio.db.wallets import get_balance, post_entry
+from resellerbot_studio.security.secrets import SecretCipher, generate_encryption_key
+from resellerbot_studio.store.scope import StoreScope
+from resellerbot_studio.store.sepay import process_sepay_webhook
+from resellerbot_studio.store.worker import StoreJobWorker
+from resellerbot_studio.store.worker_handlers import register_store_job_handlers
 
 TEST_KEY = generate_encryption_key()
 CUSTOMER = 1001
@@ -579,7 +579,7 @@ class TelegramCheckoutTests(IsolatedAsyncioTestCase):
 
         # Another buyer drains inventory before bank transfer settles
         async with self.sessions.begin() as session:
-            from telebot_studio.db.models import InventoryItem
+            from resellerbot_studio.db.models import InventoryItem
 
             item = await session.scalar(select(InventoryItem).limit(1))
             await session.delete(item)
@@ -833,7 +833,7 @@ class TelegramCheckoutTests(IsolatedAsyncioTestCase):
     async def test_free_zero_price_product_shows_single_confirm_button_and_skips_ledger(
         self,
     ) -> None:
-        from telebot_studio.db.models import WalletTransaction
+        from resellerbot_studio.db.models import WalletTransaction
 
         async with self.sessions.begin() as session:
             cat = await session.scalar(select(CatalogCategory).where(CatalogCategory.bot_id == 1))

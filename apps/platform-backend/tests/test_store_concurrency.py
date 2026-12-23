@@ -5,17 +5,17 @@ from unittest import IsolatedAsyncioTestCase
 from db_helpers import prepare_test_database
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.store_jobs import claim_jobs, enqueue
-from telebot_studio.db.wallets import (
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.store_jobs import claim_jobs, enqueue
+from resellerbot_studio.db.wallets import (
     InsufficientBalanceError,
     get_balance,
     get_or_create_wallet,
     post_entry,
     reconcile_wallet_ledger,
 )
-from telebot_studio.store.scope import StoreScope
+from resellerbot_studio.store.scope import StoreScope
 
 
 class StoreConcurrencyTests(IsolatedAsyncioTestCase):

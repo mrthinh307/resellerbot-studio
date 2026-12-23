@@ -13,13 +13,13 @@ from db_helpers import prepare_test_database
 from pwdlib import PasswordHash
 from sqlalchemy import func, select, text
 
-from telebot_studio import config as app_config
-from telebot_studio.admin_api.app import create_app
-from telebot_studio.admin_api.settings import AdminSettings
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.inventory import derive_inventory_hmac_key, import_items
-from telebot_studio.db.migrations import LATEST_MIGRATION_REVISION, upgrade_database
-from telebot_studio.db.models import (
+from resellerbot_studio import config as app_config
+from resellerbot_studio.admin_api.app import create_app
+from resellerbot_studio.admin_api.settings import AdminSettings
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.inventory import derive_inventory_hmac_key, import_items
+from resellerbot_studio.db.migrations import LATEST_MIGRATION_REVISION, upgrade_database
+from resellerbot_studio.db.models import (
     BankEvent,
     BotSetting,
     CatalogProduct,
@@ -30,16 +30,16 @@ from telebot_studio.db.models import (
     SupplierPurchase,
     SupplierSource,
 )
-from telebot_studio.db.store_jobs import JobOutcome, claim_jobs, enqueue, finish_job
-from telebot_studio.db.store_reports import VN_TZ, operational_health, overview
-from telebot_studio.db.wallets import get_balance, list_entries
-from telebot_studio.security.secrets import SecretCipher
-from telebot_studio.store.checkout import CheckoutService
-from telebot_studio.store.scope import StoreScope
-from telebot_studio.store.topups import create_topup
-from telebot_studio.store.worker import StoreJobWorker
-from telebot_studio.store.worker_handlers import register_store_job_handlers
-from telebot_studio.suppliers.canboso import CanbosoV2Adapter
+from resellerbot_studio.db.store_jobs import JobOutcome, claim_jobs, enqueue, finish_job
+from resellerbot_studio.db.store_reports import VN_TZ, operational_health, overview
+from resellerbot_studio.db.wallets import get_balance, list_entries
+from resellerbot_studio.security.secrets import SecretCipher
+from resellerbot_studio.store.checkout import CheckoutService
+from resellerbot_studio.store.scope import StoreScope
+from resellerbot_studio.store.topups import create_topup
+from resellerbot_studio.store.worker import StoreJobWorker
+from resellerbot_studio.store.worker_handlers import register_store_job_handlers
+from resellerbot_studio.suppliers.canboso import CanbosoV2Adapter
 
 ORIGIN = "http://127.0.0.1:3000"
 HEADERS = {"Origin": ORIGIN}

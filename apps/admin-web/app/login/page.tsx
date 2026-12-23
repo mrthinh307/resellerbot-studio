@@ -4,7 +4,7 @@ import { AdminBrand } from "@/components/admin-brand"
 import { LanguageSwitcher } from "@/components/language-switcher"
 import { LoginForm } from "@/components/login-form"
 
-export const metadata: Metadata = { title: "Sign in | TeleBot Studio" }
+export const metadata: Metadata = { title: "Sign in | ResellerBot Studio" }
 
 export default function LoginPage() {
   return (

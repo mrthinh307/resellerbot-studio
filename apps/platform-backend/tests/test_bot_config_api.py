@@ -14,19 +14,19 @@ from pwdlib import PasswordHash
 from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio import config as app_config
-from telebot_studio.admin_api.app import TelegramBotIdentity, create_app
-from telebot_studio.admin_api.settings import AdminSettings
-from telebot_studio.db.bot_config import (
+from resellerbot_studio import config as app_config
+from resellerbot_studio.admin_api.app import TelegramBotIdentity, create_app
+from resellerbot_studio.admin_api.settings import AdminSettings
+from resellerbot_studio.db.bot_config import (
     DEFAULT_COMPLETION_TEMPLATES,
     BotActivateStatus,
     BotConfigRepository,
     normalize_completion_templates,
 )
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.security import generate_encryption_key
-from telebot_studio.security.secrets import SecretCipher
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.security import generate_encryption_key
+from resellerbot_studio.security.secrets import SecretCipher
 
 ORIGIN = "http://127.0.0.1:3000"
 HEADERS = {"Origin": ORIGIN}

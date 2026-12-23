@@ -5,10 +5,10 @@ from alembic.config import Config
 from db_helpers import prepare_test_database
 from sqlalchemy import JSON, column, select, table, text
 
-from telebot_studio.config import BACKEND_ROOT
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.menu.templates import menu_template
+from resellerbot_studio.config import BACKEND_ROOT
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.menu.templates import menu_template
 
 
 class MenuMigrationTests(IsolatedAsyncioTestCase):

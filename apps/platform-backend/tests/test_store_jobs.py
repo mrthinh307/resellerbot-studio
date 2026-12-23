@@ -5,11 +5,11 @@ from db_helpers import prepare_test_database
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from telebot_studio.db.engine import database_engine
-from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import StoreJob
-from telebot_studio.db.platform import PlatformRepository
-from telebot_studio.db.store_jobs import (
+from resellerbot_studio.db.engine import database_engine
+from resellerbot_studio.db.migrations import upgrade_database
+from resellerbot_studio.db.models import StoreJob
+from resellerbot_studio.db.platform import PlatformRepository
+from resellerbot_studio.db.store_jobs import (
     JobClaim,
     JobOutcome,
     cancel_jobs_for_ref,
@@ -17,8 +17,8 @@ from telebot_studio.db.store_jobs import (
     enqueue,
     finish_job,
 )
-from telebot_studio.store.scope import StoreScope
-from telebot_studio.store.worker import StoreJobWorker
+from resellerbot_studio.store.scope import StoreScope
+from resellerbot_studio.store.worker import StoreJobWorker
 
 
 class StoreJobsTests(IsolatedAsyncioTestCase):
