@@ -204,7 +204,7 @@ class CatalogCategory(Base):
 class CatalogProduct(Base):
     __tablename__ = "catalog_products"
     __table_args__ = (
-        CheckConstraint("price_vnd > 0", name="ck_catalog_products_price_positive"),
+        CheckConstraint("price_vnd >= 0", name="ck_catalog_products_price_positive"),
         CheckConstraint(
             "pricing_mode IN ('manual', 'markup')",
             name="ck_catalog_products_pricing_mode",
@@ -437,8 +437,8 @@ class CheckoutSession(Base):
     __tablename__ = "checkout_sessions"
     __table_args__ = (
         CheckConstraint("quantity BETWEEN 1 AND 100", name="ck_checkout_sessions_quantity_range"),
-        CheckConstraint("unit_price_vnd > 0", name="ck_checkout_sessions_unit_price_positive"),
-        CheckConstraint("total_vnd > 0", name="ck_checkout_sessions_total_positive"),
+        CheckConstraint("unit_price_vnd >= 0", name="ck_checkout_sessions_unit_price_positive"),
+        CheckConstraint("total_vnd >= 0", name="ck_checkout_sessions_total_positive"),
         CheckConstraint("exchange_rate > 0", name="ck_checkout_sessions_exchange_rate_positive"),
         CheckConstraint(
             "status IN ('draft','confirmed','cancelled','expired')",
@@ -496,8 +496,8 @@ class Order(Base):
         ),
         CheckConstraint("source_origin IN ('supplier','own')", name="ck_orders_source_origin"),
         CheckConstraint("quantity BETWEEN 1 AND 100", name="ck_orders_quantity_range"),
-        CheckConstraint("unit_price_vnd > 0", name="ck_orders_unit_price_positive"),
-        CheckConstraint("total_vnd > 0", name="ck_orders_total_positive"),
+        CheckConstraint("unit_price_vnd >= 0", name="ck_orders_unit_price_positive"),
+        CheckConstraint("total_vnd >= 0", name="ck_orders_total_positive"),
         CheckConstraint(
             "expected_cost_vnd IS NULL OR expected_cost_vnd >= 0",
             name="ck_orders_expected_cost_nonnegative",
