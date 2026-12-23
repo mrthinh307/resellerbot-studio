@@ -29,7 +29,9 @@ from telebot_studio.db.models import (
     CatalogProduct,
     CheckoutSession,
     Order,
+    StoreJob,
     SupplierSource,
+    WalletTopup,
 )
 from telebot_studio.db.user_preferences import UserRepository
 from telebot_studio.db.wallets import get_balance, post_entry
@@ -493,6 +495,20 @@ class TelegramCheckoutTests(IsolatedAsyncioTestCase):
         self.assertIn(code, fallback_msg.text)
         self._fail_photo = False
 
+        # Check status popup for pay-now QR includes product line
+        chk_cb = qr_msg.reply_markup.inline_keyboard[0][0].callback_data
+        chk_reqs = await self._feed(_cb_update(chk_cb, callback_id="pn-chk"))
+        chk_alert = next(r for r in chk_reqs if isinstance(r, AnswerCallbackQuery))
+        self.assertTrue(chk_alert.show_alert)
+        self.assertIn(f"📌 Mã: {code}", chk_alert.text)
+        self.assertIn("🛍 Sản phẩm: Key phần mềm × 2", chk_alert.text)
+
+        # Configure support handle in BotSetting and verify payment confirmation includes it
+        async with self.sessions.begin() as session:
+            setting = await session.get(BotSetting, 1)
+            assert setting is not None
+            setting.telegram_support = "@shop_admin"
+
         # Send SePay webhook for exact 50,000 VND
         raw, sig, ts = self._sign_sepay(
             {
@@ -521,7 +537,10 @@ class TelegramCheckoutTests(IsolatedAsyncioTestCase):
         sent_texts: list[tuple[int, int, str]] = []
 
         class _FakeSender:
-            async def send_message(self, bot_id: int, chat_id: int, text: str) -> None:
+            async def send_message(
+                self, bot_id: int, chat_id: int, text: str, *, parse_mode: str | None = None
+            ) -> None:
+                del parse_mode
                 sent_texts.append((bot_id, chat_id, text))
 
         worker = StoreJobWorker(self.sessions, bot_id=1)
@@ -542,6 +561,11 @@ class TelegramCheckoutTests(IsolatedAsyncioTestCase):
         self.assertTrue(
             any("Đơn hàng" in t[2] and orders[0].order_code in t[2] for t in sent_texts)
         )
+        paynow_msg = next(
+            t[2] for t in sent_texts if t[1] == CUSTOMER and "Thanh toán thành công" in t[2]
+        )
+        self.assertIn("@shop_admin", paynow_msg)
+        self.assertNotIn("[", paynow_msg.splitlines()[0])
 
     async def test_pay_now_fallback_keeps_deposit_when_out_of_stock(self) -> None:
         reqs = await self._feed(_cb_update(f"catalog:p:{self.inv_id}:0:0"))
@@ -585,7 +609,10 @@ class TelegramCheckoutTests(IsolatedAsyncioTestCase):
         sent_texts: list[str] = []
 
         class _FakeSender:
-            async def send_message(self, bot_id: int, chat_id: int, text: str) -> None:
+            async def send_message(
+                self, bot_id: int, chat_id: int, text: str, *, parse_mode: str | None = None
+            ) -> None:
+                del parse_mode
                 sent_texts.append(text)
 
         worker = StoreJobWorker(self.sessions, bot_id=1)
@@ -693,3 +720,177 @@ class TelegramCheckoutTests(IsolatedAsyncioTestCase):
         self.assertIn("160.000 VND", confirm.text)
         self.assertIn("Số dư ví hiện tại: 200.000 VND", confirm.text)
         self.assertEqual(len(confirm.reply_markup.inline_keyboard), 2)
+
+    async def test_paynow_expiry_notifies_and_blocks_late_autopay(self) -> None:
+        await self._feed(_cb_update(f"catalog:p:{self.inv_id}:0:0"))
+        reqs = await self._feed(_msg_update("1", message_id=140))
+        confirm = next(r for r in reqs if isinstance(r, SendMessage))
+        paynow_cb = confirm.reply_markup.inline_keyboard[1][0].callback_data
+        await self._feed(_cb_update(paynow_cb, message_id=141))
+
+        now = datetime.now(UTC)
+        async with self.sessions.begin() as session:
+            topup = await session.scalar(select(WalletTopup))
+            assert topup is not None
+            code = topup.full_code
+            topup.created_at = now - timedelta(minutes=31)
+            topup.expires_at = now - timedelta(minutes=1)
+            job = await session.scalar(select(StoreJob).where(StoreJob.kind == "topup_expire"))
+            assert job is not None
+            job.available_at = now - timedelta(seconds=5)
+
+        sent_texts: list[str] = []
+
+        class _FakeSender:
+            async def send_message(
+                self, bot_id: int, chat_id: int, text: str, *, parse_mode: str | None = None
+            ) -> None:
+                del parse_mode
+                sent_texts.append(text)
+
+        worker = StoreJobWorker(self.sessions, bot_id=1)
+        register_store_job_handlers(
+            worker, self.sessions, self.cipher, telegram_sender=_FakeSender()
+        )
+        for _ in range(4):
+            if await worker.run_once() == 0:
+                break
+
+        async with self.sessions() as session:
+            refreshed = await session.scalar(select(WalletTopup))
+            cs = await session.scalar(select(CheckoutSession))
+            assert refreshed is not None and cs is not None
+            self.assertEqual(refreshed.status, "expired")
+            self.assertEqual(cs.status, "expired")
+
+        self.assertEqual(
+            sent_texts,
+            [f"⏳ Đơn hàng {code} đã quá 30 phút chưa thanh toán và đã bị hủy."],
+        )
+
+        # A late SePay transfer must route to needs_review instead of auto-crediting.
+        raw, sig, ts = self._sign_sepay(
+            {
+                "id": 999901,
+                "gateway": "MB",
+                "transactionDate": now.strftime("%Y-%m-%d %H:%M:%S"),
+                "accountNumber": "0987654321",
+                "code": code,
+                "content": f"CK {code}",
+                "transferType": "in",
+                "transferAmount": 25_000,
+                "referenceCode": "FT999901",
+            }
+        )
+        outcome = await process_sepay_webhook(
+            self.sessions,
+            self.cipher,
+            bot_id=1,
+            raw_body=raw,
+            signature_header=sig,
+            timestamp_header=ts,
+        )
+        self.assertEqual(outcome.outcome, "needs_review")
+        self.assertEqual(outcome.reason_code, "topup_expired")
+
+    async def test_wallet_pay_cancels_pending_paynow_topup(self) -> None:
+        await self._feed(_cb_update(f"catalog:p:{self.inv_id}:0:0"))
+        reqs = await self._feed(_msg_update("1", message_id=150))
+        confirm = next(r for r in reqs if isinstance(r, SendMessage))
+        wallet_cb = confirm.reply_markup.inline_keyboard[0][0].callback_data
+        paynow_cb = confirm.reply_markup.inline_keyboard[1][0].callback_data
+
+        # Customer taps Pay now first, then switches to Pay with wallet.
+        await self._feed(_cb_update(paynow_cb, message_id=151))
+        await self._feed(_cb_update(wallet_cb, message_id=152))
+
+        now = datetime.now(UTC)
+        async with self.sessions.begin() as session:
+            topup = await session.scalar(select(WalletTopup))
+            assert topup is not None
+            self.assertEqual(topup.status, "cancelled")
+            job = await session.scalar(select(StoreJob).where(StoreJob.kind == "topup_expire"))
+            assert job is not None
+            job.available_at = now - timedelta(seconds=5)
+
+        sent_to_customer: list[str] = []
+
+        class _FakeSender:
+            async def send_message(
+                self, bot_id: int, chat_id: int, text: str, *, parse_mode: str | None = None
+            ) -> None:
+                del parse_mode
+                if chat_id == CUSTOMER:
+                    sent_to_customer.append(text)
+
+        worker = StoreJobWorker(self.sessions, bot_id=1)
+        register_store_job_handlers(
+            worker, self.sessions, self.cipher, telegram_sender=_FakeSender()
+        )
+        await worker.run_once()
+        self.assertFalse(any("bị hủy" in text for text in sent_to_customer))
+
+    async def test_free_zero_price_product_shows_single_confirm_button_and_skips_ledger(
+        self,
+    ) -> None:
+        from telebot_studio.db.models import WalletTransaction
+
+        async with self.sessions.begin() as session:
+            cat = await session.scalar(select(CatalogCategory).where(CatalogCategory.bot_id == 1))
+            assert cat is not None
+            free_prod = CatalogProduct(
+                bot_id=1,
+                category_id=cat.id,
+                name_vi="Quà tặng miễn phí",
+                name_en="Free Gift",
+                price_vnd=0,
+                fulfillment_mode="manual",
+                stock_quantity=5,
+                is_visible=True,
+            )
+            session.add(free_prod)
+            await session.flush()
+            free_id = free_prod.id
+
+        await self._feed(_cb_update(f"catalog:p:{free_id}:0:0"))
+        reqs = await self._feed(_msg_update("2", message_id=160))
+        confirm = next(r for r in reqs if isinstance(r, SendMessage))
+        self.assertIn("Đơn hàng miễn phí", confirm.text)
+        rows = confirm.reply_markup.inline_keyboard
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0].text, "✅ Xác nhận")
+        ok_cb = rows[0][0].callback_data
+
+        reqs = await self._feed(_cb_update(ok_cb, message_id=161))
+        done = next(r for r in reqs if isinstance(r, EditMessageText))
+        self.assertEqual(done.parse_mode, "HTML")
+        self.assertIn("<b>✅ Đặt hàng thành công</b>", done.text)
+        self.assertIn("🆔 Mã đơn: <code>ORD-", done.text)
+        self.assertIn("🛍 Sản phẩm: Quà tặng miễn phí × 2", done.text)
+        self.assertIn("💰 Tổng thanh toán: 0 VND", done.text)
+        self.assertIn("💳 Số dư còn lại: 200.000 VND", done.text)
+        self.assertIn("💬 Cần hỗ trợ hoặc giải đáp thắc mắc?", done.text)
+
+        async with self.sessions() as session:
+            order = await session.scalar(select(Order).where(Order.product_id_snapshot == free_id))
+            assert order is not None
+            self.assertEqual(order.total_vnd, 0)
+            self.assertEqual(order.quantity, 2)
+            # Zero-price orders never create a wallet transaction row.
+            tx_count = await session.scalar(
+                select(func.count(WalletTransaction.id)).where(
+                    WalletTransaction.ref_type == "order",
+                    WalletTransaction.ref_id == str(order.id),
+                )
+            )
+            self.assertEqual(tx_count, 0)
+            self.assertEqual(await get_balance(session, self.scope, CUSTOMER), 200_000)
+
+        # Free checkout sessions cannot generate a SePay QR payment.
+        await self._feed(_cb_update(f"catalog:p:{free_id}:0:0"))
+        reqs2 = await self._feed(_msg_update("1", message_id=162))
+        confirm2 = next(r for r in reqs2 if isinstance(r, SendMessage))
+        cs_id = int(confirm2.reply_markup.inline_keyboard[0][0].callback_data.split(":")[2])
+        reqs3 = await self._feed(_cb_update(f"co:paynow:{cs_id}", callback_id="free-pn"))
+        alert = next(r for r in reqs3 if isinstance(r, AnswerCallbackQuery))
+        self.assertTrue(alert.show_alert)

@@ -45,7 +45,7 @@ class SharedDatabaseStartupTests(IsolatedAsyncioTestCase):
             async with api.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0016_out_of_stock_visibility",
+                    "0017_allow_zero_price",
                 )
 
 
@@ -714,7 +714,6 @@ class AdminApiTests(TestCase):
             404,
         )
         for bad in (
-            {"category_id": cat_a_id, "name_vi": "SP", "name_en": "Item", "price_vnd": 0},
             {"category_id": cat_a_id, "name_vi": "SP", "name_en": "Item", "price_vnd": -5},
             {"category_id": cat_a_id, "name_vi": "   ", "name_en": "Item", "price_vnd": 1000},
             {
@@ -726,6 +725,25 @@ class AdminApiTests(TestCase):
             },
         ):
             self.assertEqual(self.client.post(PRODUCTS, headers=HEADERS, json=bad).status_code, 422)
+
+        # Price 0 VND is allowed for free products.
+        free_resp = self.client.post(
+            PRODUCTS,
+            headers=HEADERS,
+            json={
+                "category_id": cat_a_id,
+                "name_vi": "Quà miễn phí",
+                "name_en": "Free Gift",
+                "price_vnd": 0,
+            },
+        )
+        self.assertEqual(free_resp.status_code, 201)
+        free_id = free_resp.json()["id"]
+        self.assertEqual(free_resp.json()["price_vnd"], 0)
+        self.assertEqual(
+            self.client.delete(f"{PRODUCTS}/{free_id}", headers=HEADERS).status_code,
+            204,
+        )
 
         # Create with emoji preservation & whitespace trimming
         p1_resp = self.client.post(
@@ -973,6 +991,8 @@ class AdminApiTests(TestCase):
         self.assertEqual(
             product_audits,
             [
+                (42, "create", free_id),
+                (42, "delete", free_id),
                 (42, "create", p1["id"]),
                 (42, "create", p2["id"]),
                 (42, "create", p3["id"]),
@@ -1017,10 +1037,12 @@ class ProductValidatorTests(TestCase):
         self.assertEqual(product_name("  Item 🚀  "), "Item 🚀")
         self.assertEqual(product_description("   "), "")
         self.assertEqual(product_price_vnd(" 50000 "), 50000)
+        self.assertEqual(product_price_vnd(0), 0)
+        self.assertEqual(product_price_vnd("0"), 0)
         self.assertEqual(product_sort_order("7"), 7)
         self.assertEqual(product_sort_order(0), 0)
 
-        for invalid_price in (0, -1, True, False, "0", "abc", "99999999999999999999"):
+        for invalid_price in (-1, True, False, "abc", "99999999999999999999"):
             with self.subTest(invalid_price=invalid_price):
                 with self.assertRaises(ValueError):
                     product_price_vnd(invalid_price)

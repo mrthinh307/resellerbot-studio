@@ -98,7 +98,7 @@ class StoreMigrationsTests(IsolatedAsyncioTestCase):
                     await conn.scalar(text("SELECT version_num FROM alembic_version")),
                     LATEST_MIGRATION_REVISION,
                 )
-                self.assertEqual(LATEST_MIGRATION_REVISION, "0016_out_of_stock_visibility")
+                self.assertEqual(LATEST_MIGRATION_REVISION, "0017_allow_zero_price")
                 rows = (
                     await conn.execute(
                         text("SELECT id, fulfillment_mode FROM catalog_products ORDER BY id")
@@ -452,9 +452,19 @@ class StoreMigrationsTests(IsolatedAsyncioTestCase):
                 CategoryDeleteResult.HAS_STORE_DATA,
             )
 
-            # Downgrade back to 0011 and re-upgrade cleanly
-            async with engine.begin() as conn:
-                await conn.run_sync(_downgrade_to, "0011_category_grid_settings")
+            # Downgrade back to 0011 and re-upgrade cleanly.
+            # SQLite ignores PRAGMA foreign_keys=OFF inside a transaction, so match upgrade_database.
+            async with engine.connect() as conn:
+                if engine.dialect.name == "sqlite":
+                    raw_conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+                    await raw_conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+                    try:
+                        await raw_conn.run_sync(_downgrade_to, "0011_category_grid_settings")
+                    finally:
+                        await raw_conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+                else:
+                    async with conn.begin():
+                        await conn.run_sync(_downgrade_to, "0011_category_grid_settings")
             async with engine.connect() as conn:
                 self.assertEqual(
                     await conn.scalar(text("SELECT version_num FROM alembic_version")),

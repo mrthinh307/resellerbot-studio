@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
@@ -11,11 +12,13 @@ from telebot_studio.bot.context import DatabaseBotContextLoader
 from telebot_studio.bot.dispatcher import create_dispatcher
 from telebot_studio.db.engine import database_engine
 from telebot_studio.db.migrations import upgrade_database
-from telebot_studio.db.models import BotBankSetting, BotInstance, WalletTopup
+from telebot_studio.db.models import BotBankSetting, BotInstance, StoreJob, WalletTopup
 from telebot_studio.db.user_preferences import UserRepository
 from telebot_studio.db.wallets import get_balance, post_entry
 from telebot_studio.security.secrets import SecretCipher, generate_encryption_key
 from telebot_studio.store.scope import StoreScope
+from telebot_studio.store.worker import StoreJobWorker
+from telebot_studio.store.worker_handlers import register_store_job_handlers
 
 TEST_KEY = generate_encryption_key()
 CUSTOMER = 3003
@@ -234,10 +237,17 @@ class TelegramWalletTests(IsolatedAsyncioTestCase):
         self.assertIn("bank=VCB", str(instr.photo))
         self.assertIn("amount=50000", str(instr.photo))
         self.assertIn("des=NP", str(instr.photo))
-        self.assertIn("<code>NP", instr.caption)
-        self.assertIn("0123456789", instr.caption)
-        self.assertIn("VCB", instr.caption)
-        self.assertIn("CONG TY TEST", instr.caption)
+        self.assertIn("🏛 Ngân hàng: VCB", instr.caption)
+        self.assertIn("💳 Số tài khoản: <code>0123456789</code>", instr.caption)
+        self.assertIn("💰 Số tiền chính xác: <b>50.000 VND</b>", instr.caption)
+        self.assertIn("📌 Nội dung chuyển khoản: <code>NP", instr.caption)
+        self.assertIn("📊 Trạng thái: Pending ⏳", instr.caption)
+        self.assertIn("⏱ Hết hạn sau ", instr.caption)
+        self.assertIn(" phút", instr.caption)
+        self.assertIn("✅ Số dư sẽ được tự động cộng", instr.caption)
+        self.assertNotIn("UTC", instr.caption)
+        self.assertNotIn("Chủ tài khoản", instr.caption)
+        self.assertNotIn("CONG TY TEST", instr.caption)
         labels_lower = " ".join(_buttons(instr).keys()).lower()
         self.assertNotIn("đã chuyển", labels_lower)
         self.assertNotIn("transferred", labels_lower)
@@ -255,7 +265,7 @@ class TelegramWalletTests(IsolatedAsyncioTestCase):
         reqs = await self._feed(_cb_update(chk_cb))
         alert = next(r for r in reqs if isinstance(r, AnswerCallbackQuery))
         self.assertTrue(alert.show_alert)
-        self.assertIn("pending", alert.text.lower())
+        self.assertIn("Pending ⏳", alert.text)
 
     async def test_disabled_store_blocks_topup_but_allows_viewing_wallet(self) -> None:
         async with self.sessions.begin() as session:
@@ -273,3 +283,59 @@ class TelegramWalletTests(IsolatedAsyncioTestCase):
         reqs = await self._feed(_cb_update("wl:topup"))
         alert = next(r for r in reqs if isinstance(r, AnswerCallbackQuery))
         self.assertTrue(alert.show_alert)
+
+    async def test_topup_expiry_marks_expired_and_notifies_customer(self) -> None:
+        reqs = await self._feed(_cb_update("menu:wallet"))
+        wallet_screen = next(r for r in reqs if isinstance(r, EditMessageText))
+        topup_cb = next(v for v in _buttons(wallet_screen).values() if v == "wl:topup")
+        reqs = await self._feed(_cb_update(topup_cb))
+        prompt = next(r for r in reqs if isinstance(r, SendMessage))
+        prompt_id = self.next_msg_id
+
+        await self._feed(
+            _msg_update(
+                "50000",
+                message_id=90,
+                reply_to_id=prompt_id,
+                reply_to_text=prompt.text,
+            )
+        )
+
+        # Backdate topup and expiry job so worker executes immediately.
+        now = datetime.now(UTC)
+        async with self.sessions.begin() as session:
+            topup = await session.scalar(select(WalletTopup))
+            assert topup is not None
+            code = topup.full_code
+            topup.created_at = now - timedelta(minutes=31)
+            topup.expires_at = now - timedelta(minutes=1)
+            job = await session.scalar(select(StoreJob).where(StoreJob.kind == "topup_expire"))
+            assert job is not None
+            job.available_at = now - timedelta(seconds=5)
+
+        sent_texts: list[str] = []
+
+        class _FakeSender:
+            async def send_message(
+                self, bot_id: int, chat_id: int, text: str, *, parse_mode: str | None = None
+            ) -> None:
+                del parse_mode
+                sent_texts.append(text)
+
+        worker = StoreJobWorker(self.sessions, bot_id=1)
+        register_store_job_handlers(
+            worker, self.sessions, self.cipher, telegram_sender=_FakeSender()
+        )
+        for _ in range(4):
+            if await worker.run_once() == 0:
+                break
+
+        async with self.sessions() as session:
+            refreshed = await session.scalar(select(WalletTopup))
+            assert refreshed is not None
+            self.assertEqual(refreshed.status, "expired")
+
+        self.assertEqual(
+            sent_texts,
+            [f"⏳ Yêu cầu nạp ví {code} đã quá 30 phút chưa thanh toán và đã bị hủy."],
+        )

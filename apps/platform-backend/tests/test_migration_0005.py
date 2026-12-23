@@ -115,7 +115,7 @@ class Migration0005Tests(IsolatedAsyncioTestCase):
             async with engine.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0016_out_of_stock_visibility",
+                    "0017_allow_zero_price",
                 )
                 tenant_row = (
                     await connection.execute(

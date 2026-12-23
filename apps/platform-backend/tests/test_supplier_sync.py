@@ -194,7 +194,7 @@ class Migration0007Tests(IsolatedAsyncioTestCase):
             async with engine.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0016_out_of_stock_visibility",
+                    "0017_allow_zero_price",
                 )
 
                 def _inspect(sync_conn: Any):
@@ -259,7 +259,7 @@ class Migration0009Tests(IsolatedAsyncioTestCase):
             async with engine.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0016_out_of_stock_visibility",
+                    "0017_allow_zero_price",
                 )
                 columns = await connection.run_sync(
                     lambda sync_conn: {
@@ -297,7 +297,7 @@ class Migration0009Tests(IsolatedAsyncioTestCase):
             async with engine.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0016_out_of_stock_visibility",
+                    "0017_allow_zero_price",
                 )
 
 
@@ -1167,7 +1167,7 @@ class Migration0010Tests(IsolatedAsyncioTestCase):
             async with engine.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0016_out_of_stock_visibility",
+                    "0017_allow_zero_price",
                 )
 
                 def _inspect_cols(sync_conn: Any) -> tuple[set[str], set[str]]:
@@ -1212,7 +1212,7 @@ class Migration0010Tests(IsolatedAsyncioTestCase):
             async with engine.connect() as connection:
                 self.assertEqual(
                     await connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0016_out_of_stock_visibility",
+                    "0017_allow_zero_price",
                 )
 
 

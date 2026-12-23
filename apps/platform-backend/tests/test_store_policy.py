@@ -166,11 +166,30 @@ class StoreMoneyTests(TestCase):
         self.assertEqual(q.unit_price_vnd, 30_000)
         self.assertEqual(q.total_vnd, 60_000)
 
+        q_free_vi = quote(
+            unit_price_vnd=0,
+            quantity=2,
+            language="vi",
+            base_currency="locale_default",
+            rate=25_000,
+        )
+        self.assertEqual(q_free_vi.total_vnd, 0)
+        self.assertEqual(q_free_vi.formatted_display, "0 VND")
+        q_free_en = quote(
+            unit_price_vnd=10_000,
+            quantity=1,
+            language="en",
+            base_currency="usd_only",
+            rate=25_000,
+            variant_price_vnd=0,
+        )
+        self.assertEqual(q_free_en.total_vnd, 0)
+        self.assertEqual(q_free_en.display_amount, "0.00")
+
     def test_quote_rejects_invalid_inputs_and_overflow(self) -> None:
         invalid_cases = [
             dict(unit_price_vnd=True, quantity=1, rate=25_000),
             dict(unit_price_vnd=100.0, quantity=1, rate=25_000),
-            dict(unit_price_vnd=0, quantity=1, rate=25_000),
             dict(unit_price_vnd=-100, quantity=1, rate=25_000),
             dict(unit_price_vnd=100, quantity=0, rate=25_000),
             dict(unit_price_vnd=100, quantity=101, rate=25_000),
@@ -180,7 +199,7 @@ class StoreMoneyTests(TestCase):
             dict(unit_price_vnd=100, quantity=1, rate=True),
             dict(unit_price_vnd=INT64_MAX, quantity=2, rate=25_000),
             dict(unit_price_vnd=100, quantity=1, rate=25_000, variant_price_vnd=False),
-            dict(unit_price_vnd=100, quantity=1, rate=25_000, variant_price_vnd=0),
+            dict(unit_price_vnd=100, quantity=1, rate=25_000, variant_price_vnd=-1),
         ]
         for kwargs in invalid_cases:
             with self.subTest(kwargs=kwargs):
