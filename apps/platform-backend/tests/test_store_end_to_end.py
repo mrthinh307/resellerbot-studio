@@ -103,7 +103,10 @@ class _FakeTelegramSender:
     def __init__(self) -> None:
         self.messages: list[tuple[int, int, str]] = []
 
-    async def send_message(self, bot_id: int, chat_id: int, text: str) -> None:
+    async def send_message(
+        self, bot_id: int, chat_id: int, text: str, *, parse_mode: str | None = None
+    ) -> None:
+        del parse_mode
         self.messages.append((bot_id, chat_id, text))
 
 
@@ -182,7 +185,7 @@ class StoreEndToEndTests(IsolatedAsyncioTestCase):
                     await conn.scalar(text("SELECT version_num FROM alembic_version")),
                     LATEST_MIGRATION_REVISION,
                 )
-                self.assertEqual(LATEST_MIGRATION_REVISION, "0016_out_of_stock_visibility")
+                self.assertEqual(LATEST_MIGRATION_REVISION, "0017_allow_zero_price")
                 legacy_mode = await conn.scalar(
                     text("SELECT fulfillment_mode FROM catalog_products WHERE id = 100")
                 )

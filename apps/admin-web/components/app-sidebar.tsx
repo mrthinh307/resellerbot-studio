@@ -7,9 +7,6 @@ import {
   Building2Icon,
   CircleHelpIcon,
   ClipboardListIcon,
-  DatabaseIcon,
-  FileChartColumnIcon,
-  FileIcon,
   FolderIcon,
   KeyRoundIcon,
   LayoutDashboardIcon,
@@ -24,7 +21,6 @@ import {
 import { useAdminSession } from "@/components/admin-session-provider"
 import { BotSwitcher } from "@/components/bot-switcher"
 import { useLocale } from "@/components/locale-provider"
-import { NavDocuments } from "@/components/nav-documents"
 import { NavMain } from "@/components/nav-main"
 import { NavSecondary } from "@/components/nav-secondary"
 import { NavUser } from "@/components/nav-user"
@@ -159,26 +155,6 @@ function getNavigation(
         icon: <SearchIcon />,
       },
     ],
-    documents: [
-      {
-        id: "data-library",
-        name: t("nav.dataLibrary"),
-        url: "#",
-        icon: <DatabaseIcon />,
-      },
-      {
-        id: "reports",
-        name: t("nav.reports"),
-        url: "#",
-        icon: <FileChartColumnIcon />,
-      },
-      {
-        id: "word-assistant",
-        name: t("nav.wordAssistant"),
-        url: "#",
-        icon: <FileIcon />,
-      },
-    ],
   }
 }
 
@@ -225,7 +201,6 @@ export function AppSidebar({ ...props }: ComponentProps<typeof Sidebar>) {
         </SidebarHeader>
         <SidebarContent>
           <NavMain items={data.navMain} />
-          <NavDocuments items={data.documents} />
           <NavSecondary items={data.navSecondary} className="mt-auto" />
         </SidebarContent>
         <SidebarFooter>

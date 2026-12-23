@@ -54,7 +54,7 @@ class RefundReceipt:
     order_code: str
     status: str
     refunded_vnd: int
-    transaction_id: int
+    transaction_id: int | None
     recovered_cost_vnd: int
     version: int
     replayed: bool
@@ -124,7 +124,7 @@ async def refund_order_in_session(
             order_code=order.order_code,
             status=order.status,
             refunded_vnd=int(order.total_vnd),
-            transaction_id=int(existing_tx_id or 0),
+            transaction_id=int(existing_tx_id) if existing_tx_id is not None else None,
             recovered_cost_vnd=int(order.recovered_cost_vnd),
             version=int(order.version),
             replayed=True,
@@ -153,19 +153,22 @@ async def refund_order_in_session(
             "Order requires reconciliation before it can be refunded.",
         )
 
-    ledger_receipt = await post_entry(
-        session,
-        scope,
-        order.telegram_user_id,
-        kind="refund",
-        delta_vnd=order.total_vnd,
-        idempotency_key=f"order:refund:{order.id}",
-        ref_type="order",
-        ref_id=str(order.id),
-        actor_kind=actor_kind,
-        actor_id=actor_id,
-        reason=clean_reason or order.order_code,
-    )
+    refund_tx_id: int | None = None
+    if int(order.total_vnd) > 0:
+        ledger_receipt = await post_entry(
+            session,
+            scope,
+            order.telegram_user_id,
+            kind="refund",
+            delta_vnd=order.total_vnd,
+            idempotency_key=f"order:refund:{order.id}",
+            ref_type="order",
+            ref_id=str(order.id),
+            actor_kind=actor_kind,
+            actor_id=actor_id,
+            reason=clean_reason or order.order_code,
+        )
+        refund_tx_id = ledger_receipt.transaction_id
 
     await cancel_jobs_for_ref(
         session,
@@ -233,10 +236,10 @@ async def refund_order_in_session(
         order_code=order.order_code,
         status=order.status,
         refunded_vnd=int(order.total_vnd),
-        transaction_id=ledger_receipt.transaction_id,
+        transaction_id=refund_tx_id,
         recovered_cost_vnd=recovered,
         version=int(order.version),
-        replayed=ledger_receipt.replayed,
+        replayed=False,
     )
 
 

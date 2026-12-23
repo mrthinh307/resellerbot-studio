@@ -1,3 +1,4 @@
+import html
 import json
 import logging
 import re
@@ -9,6 +10,7 @@ from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from telebot_studio.bot.context import BotContext
 from telebot_studio.db.bot_config import normalize_completion_templates
 from telebot_studio.db.models import (
     BankEvent,
@@ -17,6 +19,7 @@ from telebot_studio.db.models import (
     BotWallet,
     Order,
     UserPreference,
+    WalletTopup,
 )
 from telebot_studio.db.store_audit import record_store_audit
 from telebot_studio.db.store_jobs import JobOutcome
@@ -32,7 +35,9 @@ _DEFAULT_CHUNK_LIMIT = 3800
 
 
 class TelegramSender(Protocol):
-    async def send_message(self, bot_id: int, chat_id: int, text: str) -> None: ...
+    async def send_message(
+        self, bot_id: int, chat_id: int, text: str, *, parse_mode: str | None = None
+    ) -> None: ...
 
 
 def _utc_now(value: datetime | None = None) -> datetime:
@@ -82,6 +87,167 @@ def _extract_placeholder_values(
         "phone": phone,
         "target": target,
     }
+
+
+def support_contact_line(lang: str, support_handles: Sequence[str]) -> str:
+    if support_handles:
+        contacts = " • ".join(f"@{handle}" for handle in support_handles)
+        return (
+            f"💬 Need help or have questions? Contact: {contacts}"
+            if lang == "en"
+            else f"💬 Cần hỗ trợ hoặc giải đáp thắc mắc? Liên hệ: {contacts}"
+        )
+    return (
+        "💬 Need help or have questions? Please open Support from the bot menu."
+        if lang == "en"
+        else "💬 Cần hỗ trợ hoặc giải đáp thắc mắc? Vui lòng bấm mục Hỗ trợ trong menu của bot."
+    )
+
+
+def _split_escaped_blockquote_chunks(
+    label_html: str,
+    raw_body: str,
+    *,
+    body_limit: int,
+) -> list[str]:
+    wrapper_len = len(f"<blockquote>{label_html}\n</blockquote>")
+    max_escaped = max(32, body_limit - wrapper_len)
+    parts: list[str] = []
+    remaining_lines = raw_body.splitlines() or [""]
+    current_lines: list[str] = []
+    current_len = 0
+
+    def _flush() -> None:
+        nonlocal current_lines, current_len
+        if current_lines:
+            joined = "\n".join(current_lines)
+            parts.append(f"<blockquote>{label_html}\n{joined}</blockquote>")
+            current_lines = []
+            current_len = 0
+
+    for line in remaining_lines:
+        escaped_line = html.escape(line, quote=False)
+        if len(escaped_line) > max_escaped:
+            _flush()
+            chunk_chars: list[str] = []
+            chunk_len = 0
+            for ch in line:
+                esc_ch = html.escape(ch, quote=False)
+                if chunk_chars and chunk_len + len(esc_ch) > max_escaped:
+                    parts.append(f"<blockquote>{label_html}\n{''.join(chunk_chars)}</blockquote>")
+                    chunk_chars = []
+                    chunk_len = 0
+                chunk_chars.append(esc_ch)
+                chunk_len += len(esc_ch)
+            if chunk_chars:
+                parts.append(f"<blockquote>{label_html}\n{''.join(chunk_chars)}</blockquote>")
+            continue
+
+        added_len = len(escaped_line) + (1 if current_lines else 0)
+        if current_lines and current_len + added_len > max_escaped:
+            _flush()
+        current_lines.append(escaped_line)
+        current_len += len(escaped_line) + (1 if len(current_lines) > 1 else 0)
+
+    _flush()
+    return parts
+
+
+def render_completion_html_chunks(
+    *,
+    templates: dict[str, dict[str, str]] | None,
+    locale: str,
+    shop_name: str,
+    order_code: str,
+    product_name: str,
+    answers: dict[str, Any] | None,
+    delivered_items: Sequence[str] | None,
+    receipt_text: str | None,
+    support_handles: Sequence[str] = (),
+    limit: int = _DEFAULT_CHUNK_LIMIT,
+) -> list[str]:
+    """Render an HTML order completion message with <pre><code> blocks and balanced chunks."""
+    lang = _normalize_locale(locale)
+    template_key = _select_template_key(answers)
+    normalized = normalize_completion_templates(templates)
+
+    if template_key is not None:
+        template = normalized[template_key][lang]
+        values = _extract_placeholder_values(
+            shop_name=shop_name,
+            order_code=order_code,
+            product_name=product_name,
+            answers=answers,
+        )
+        raw_header = _PLACEHOLDER_RE.sub(lambda match: values.get(match.group(1), ""), template)
+        header_html = html.escape(raw_header.strip(), quote=False)
+    elif lang == "en":
+        header_html = (
+            "<b>✅ Order Completed</b>\n\n"
+            f"🆔 Order code: <code>{html.escape(order_code, quote=False)}</code>\n"
+            f"🛍 Product: {html.escape(product_name, quote=False)}"
+        )
+    else:
+        header_html = (
+            "<b>✅ Đơn hàng đã hoàn tất</b>\n\n"
+            f"🆔 Mã đơn: <code>{html.escape(order_code, quote=False)}</code>\n"
+            f"🛍 Sản phẩm: {html.escape(product_name, quote=False)}"
+        )
+
+    footer_html = html.escape(support_contact_line(lang, support_handles), quote=False)
+    safe_limit = max(128, min(_TELEGRAM_MAX_LEN, int(limit)))
+    reserve = 10  # Covers "[999/999]\n"
+    section_blocks: list[str] = []
+
+    items = [str(item) for item in (delivered_items or ()) if str(item)]
+    items_label = "📦 Delivered items:" if lang == "en" else "📦 Sản phẩm bàn giao:"
+    receipt_label = "📋 Delivery details:" if lang == "en" else "📋 Thông tin bàn giao:"
+    if items:
+        escaped_items = html.escape("\n".join(items), quote=False)
+        section_blocks.append(f"<blockquote>{items_label}\n{escaped_items}</blockquote>")
+    if receipt_text:
+        escaped_receipt = html.escape(receipt_text, quote=False)
+        section_blocks.append(f"<blockquote>{receipt_label}\n{escaped_receipt}</blockquote>")
+
+    single = "\n\n".join([header_html, *section_blocks, footer_html])
+    if len(single) <= safe_limit:
+        return [single]
+
+    split_sections: list[str] = []
+    block_budget = max(128, safe_limit - reserve - len(footer_html) - 2)
+    if items:
+        split_sections.extend(
+            _split_escaped_blockquote_chunks(items_label, "\n".join(items), body_limit=block_budget)
+        )
+    if receipt_text:
+        split_sections.extend(
+            _split_escaped_blockquote_chunks(receipt_label, receipt_text, body_limit=block_budget)
+        )
+    if not split_sections:
+        return chunk_telegram_text(single, limit=safe_limit)
+
+    pages: list[str] = []
+    if len(header_html) + 2 + len(split_sections[0]) <= safe_limit - reserve:
+        current = f"{header_html}\n\n{split_sections[0]}"
+    else:
+        pages.append(header_html)
+        current = split_sections[0]
+
+    for block in split_sections[1:]:
+        if len(current) + 2 + len(block) <= safe_limit - reserve:
+            current = f"{current}\n\n{block}"
+        else:
+            pages.append(current)
+            current = block
+    if len(current) + 2 + len(footer_html) <= safe_limit - reserve:
+        pages.append(f"{current}\n\n{footer_html}")
+    else:
+        pages.append(current)
+        pages.append(footer_html)
+
+    if len(pages) == 1 and len(pages[0]) <= safe_limit:
+        return pages
+    return [f"[{idx}/{len(pages)}]\n{page}" for idx, page in enumerate(pages, start=1)]
 
 
 def render_completion_message(
@@ -241,11 +407,18 @@ async def deliver_order_telegram(
             or "Digital Store"
         )
         templates = setting.completion_templates if setting is not None else None
+        support_handles = (
+            BotContext(
+                bot_id=scope.bot_id, telegram_support=setting.telegram_support
+            ).telegram_support_handles
+            if setting is not None
+            else ()
+        )
         items, receipt_text = _decode_delivery_payload(cipher.decrypt(order.delivery_encrypted))
         answers = _decode_answers(cipher, order.answers_encrypted)
         product_name = order.product_name_en if order.locale == "en" else order.product_name_vi
 
-        full_text = render_completion_message(
+        chunks = render_completion_html_chunks(
             templates=templates,
             locale=order.locale,
             shop_name=shop_name,
@@ -254,8 +427,8 @@ async def deliver_order_telegram(
             answers=answers,
             delivered_items=items,
             receipt_text=receipt_text,
+            support_handles=support_handles,
         )
-        chunks = chunk_telegram_text(full_text)
         total = len(chunks)
         start_idx = int(order.delivery_parts_sent) if order.delivery_parts_total == total else 0
         if start_idx >= total:
@@ -271,7 +444,7 @@ async def deliver_order_telegram(
 
     for idx in range(start_idx, total):
         try:
-            await sender.send_message(scope.bot_id, chat_id, chunks[idx])
+            await sender.send_message(scope.bot_id, chat_id, chunks[idx], parse_mode="HTML")
         except TelegramForbiddenError:
             async with session_factory.begin() as session:
                 order = await session.scalar(
@@ -362,18 +535,10 @@ async def notify_customer_event(
     del now
     parts = ref_id.strip().split(":", 2)
     kind = parts[0] if parts else ""
-    if kind not in {"deposit", "refund", "paynow_ok", "paynow_fallback"}:
+    if kind not in {"deposit", "refund", "paynow_ok", "paynow_fallback", "topup_expired"}:
         return JobOutcome(status="cancelled", error_code="invalid_notification_ref")
 
     async with session_factory() as session:
-        bot = await session.get(BotInstance, scope.bot_id)
-        setting = await session.get(BotSetting, scope.bot_id)
-        shop_name = (
-            (setting.shop_name.strip() if setting and setting.shop_name else "")
-            or (bot.name.strip() if bot and bot.name else "")
-            or "Digital Store"
-        )
-
         if kind == "deposit":
             target_id = _parse_int_suffix(parts[1]) if len(parts) == 2 else None
             if target_id is None:
@@ -391,12 +556,15 @@ async def notify_customer_event(
             bal_str = format_vnd(int(wallet.balance_vnd if wallet else 0), lang)
             if lang == "en":
                 text = (
-                    f"[{shop_name}] Deposit credited: +{amount_str}\n"
-                    f"Current wallet balance: {bal_str}"
+                    "✅ Deposit Successful\n\n"
+                    f"➕ Amount credited: +{amount_str}\n"
+                    f"💳 Current balance: {bal_str}"
                 )
             else:
                 text = (
-                    f"[{shop_name}] Đã cộng tiền nạp: +{amount_str}\nSố dư ví hiện tại: {bal_str}"
+                    "✅ Nạp tiền thành công\n\n"
+                    f"➕ Số tiền cộng: +{amount_str}\n"
+                    f"💳 Số dư ví hiện tại: {bal_str}"
                 )
         elif kind == "refund":
             target_id = _parse_int_suffix(parts[1]) if len(parts) == 2 else None
@@ -413,15 +581,22 @@ async def notify_customer_event(
             lang = _normalize_locale(pref.language if pref else order.locale)
             amount_str = format_vnd(int(order.total_vnd), lang)
             bal_str = format_vnd(int(wallet.balance_vnd if wallet else 0), lang)
+            product_name = order.product_name_en if lang == "en" else order.product_name_vi
             if lang == "en":
                 text = (
-                    f"[{shop_name}] Order {order.order_code} has been refunded: +{amount_str}\n"
-                    f"Current wallet balance: {bal_str}"
+                    "↩️ Order Refunded\n\n"
+                    f"🆔 Order code: {order.order_code}\n"
+                    f"🛍 Product: {product_name} × {order.quantity}\n"
+                    f"➕ Amount refunded: +{amount_str}\n"
+                    f"💳 Current balance: {bal_str}"
                 )
             else:
                 text = (
-                    f"[{shop_name}] Đơn hàng {order.order_code} đã được hoàn tiền: +{amount_str}\n"
-                    f"Số dư ví hiện tại: {bal_str}"
+                    "↩️ Hoàn tiền đơn hàng\n\n"
+                    f"🆔 Mã đơn: {order.order_code}\n"
+                    f"🛍 Sản phẩm: {product_name} × {order.quantity}\n"
+                    f"➕ Số tiền hoàn: +{amount_str}\n"
+                    f"💳 Số dư ví hiện tại: {bal_str}"
                 )
         elif kind == "paynow_ok":
             order_id = _parse_int_suffix(parts[1]) if len(parts) == 3 else None
@@ -438,30 +613,83 @@ async def notify_customer_event(
             lang = _normalize_locale(pref.language if pref else order.locale)
             amount_str = format_vnd(int(order.total_vnd), lang)
             bal_str = format_vnd(int(wallet.balance_vnd if wallet else 0), lang)
+            setting = await session.get(BotSetting, scope.bot_id)
+            handles = (
+                BotContext(
+                    bot_id=scope.bot_id, telegram_support=setting.telegram_support
+                ).telegram_support_handles
+                if setting is not None
+                else ()
+            )
+            support_line = support_contact_line(lang, handles)
             product_name = order.product_name_en if lang == "en" else order.product_name_vi
             if lang == "en":
                 note = (
-                    "Your order is awaiting manual delivery."
+                    "🕒 Your order is awaiting manual delivery by our team. "
+                    "You will be notified as soon as it is ready."
                     if order.fulfillment_mode == "manual"
-                    else "Your order is being processed automatically."
+                    else "⚡ Your order is being processed and will be delivered "
+                    "automatically shortly."
                 )
                 text = (
-                    f"[{shop_name}] Payment received! Order {order.order_code} placed.\n"
-                    f"Product: {product_name} × {order.quantity}\n"
-                    f"Total paid: {amount_str}\n"
-                    f"Remaining wallet balance: {bal_str}\n\n{note}"
+                    "✅ Payment Successful\n\n"
+                    f"🆔 Order code: {order.order_code}\n"
+                    f"🛍 Product: {product_name} × {order.quantity}\n"
+                    f"💰 Total paid: {amount_str}\n"
+                    f"💳 Remaining balance: {bal_str}\n\n"
+                    f"{note}\n"
+                    f"{support_line}"
                 )
             else:
                 note = (
-                    "Đơn hàng đang chờ cửa hàng giao thủ công."
+                    "🕒 Đơn hàng đang chờ cửa hàng xử lý và giao thủ công. "
+                    "Bạn sẽ nhận được thông báo ngay khi hoàn tất."
                     if order.fulfillment_mode == "manual"
-                    else "Đơn hàng đang được xử lý giao tự động."
+                    else "⚡ Đơn hàng đang được hệ thống xử lý và sẽ tự động gửi cho bạn ngay."
                 )
                 text = (
-                    f"[{shop_name}] Đã nhận thanh toán! Đơn hàng {order.order_code} đã được tạo.\n"
-                    f"Sản phẩm: {product_name} × {order.quantity}\n"
-                    f"Tổng thanh toán: {amount_str}\n"
-                    f"Số dư ví còn lại: {bal_str}\n\n{note}"
+                    "✅ Thanh toán thành công\n\n"
+                    f"🆔 Mã đơn: {order.order_code}\n"
+                    f"🛍 Sản phẩm: {product_name} × {order.quantity}\n"
+                    f"💰 Tổng thanh toán: {amount_str}\n"
+                    f"💳 Số dư ví còn lại: {bal_str}\n\n"
+                    f"{note}\n"
+                    f"{support_line}"
+                )
+        elif kind == "topup_expired":
+            target_id = _parse_int_suffix(parts[1]) if len(parts) == 2 else None
+            if target_id is None:
+                return JobOutcome(status="cancelled", error_code="invalid_notification_ref")
+            topup = await session.scalar(
+                select(WalletTopup).where(
+                    WalletTopup.bot_id == scope.bot_id,
+                    WalletTopup.id == target_id,
+                )
+            )
+            if topup is None or topup.status != "expired":
+                return JobOutcome(status="cancelled", error_code="topup_not_found")
+            chat_id = int(topup.telegram_user_id)
+            pref = await session.get(UserPreference, (scope.bot_id, chat_id))
+            lang = _normalize_locale(pref.language if pref else None)
+            created_at = _utc_now(topup.created_at)
+            expires_at = _utc_now(topup.expires_at)
+            minutes = max(1, round((expires_at - created_at).total_seconds() / 60))
+            is_paynow = topup.request_key.startswith("paynow:")
+            if lang == "en":
+                text = (
+                    f"⏳ Order {topup.full_code} exceeded {minutes} minutes without payment "
+                    "and has been cancelled."
+                    if is_paynow
+                    else f"⏳ Wallet top-up {topup.full_code} exceeded {minutes} minutes "
+                    "without payment and has been cancelled."
+                )
+            else:
+                text = (
+                    f"⏳ Đơn hàng {topup.full_code} đã quá {minutes} phút chưa thanh toán "
+                    "và đã bị hủy."
+                    if is_paynow
+                    else f"⏳ Yêu cầu nạp ví {topup.full_code} đã quá {minutes} phút chưa thanh "
+                    "toán và đã bị hủy."
                 )
         else:
             event_id = _parse_int_suffix(parts[1]) if len(parts) >= 2 else None
@@ -495,17 +723,19 @@ async def notify_customer_event(
             }.get(err_code, "the order could not be completed automatically")
             if lang == "en":
                 text = (
-                    f"[{shop_name}] Payment received (+{amount_str}) and credited to your wallet.\n"
-                    f"However, automatic purchase could not finish because {reason_en}.\n"
-                    f"Current wallet balance: {bal_str}\n"
-                    "Please reopen the shop to place your order using your wallet balance."
+                    "⚠️ Automatic Order Could Not Be Completed\n\n"
+                    f"➕ Safely credited to wallet: +{amount_str}\n"
+                    f"💳 Current balance: {bal_str}\n"
+                    f"📌 Reason: {reason_en}\n\n"
+                    "👉 Please reopen the shop to place your order using your wallet balance."
                 )
             else:
                 text = (
-                    f"[{shop_name}] Đã nhận tiền (+{amount_str}) và cộng an toàn vào ví của bạn.\n"
-                    f"Tuy nhiên đơn chưa thể tự động tạo vì {reason_vi}.\n"
-                    f"Số dư ví hiện tại: {bal_str}\n"
-                    "Vui lòng mở lại cửa hàng để đặt lại bằng số dư ví."
+                    "⚠️ Chưa thể tạo đơn tự động\n\n"
+                    f"➕ Đã cộng an toàn vào ví: +{amount_str}\n"
+                    f"💳 Số dư ví hiện tại: {bal_str}\n"
+                    f"📌 Lý do: {reason_vi}\n\n"
+                    "👉 Vui lòng mở lại cửa hàng để đặt lại bằng số dư ví."
                 )
 
     return await _send_safe(sender, scope.bot_id, chat_id, text)
@@ -581,33 +811,49 @@ async def notify_owner_event(
             return JobOutcome(status="cancelled", error_code="order_not_found")
 
         resolved_event = event_kind or _infer_owner_event(order, dedup_key)
-        shop_name = (
-            (setting.shop_name.strip() if setting and setting.shop_name else "")
-            or bot.name.strip()
-            or "Digital Store"
-        )
         owner_chat_id = int(bot.owner_telegram_id)
         amount_str = format_vnd(int(order.total_vnd), "vi")
         product_name = order.product_name_vi or order.product_name_en
 
         event_labels = {
-            "new": "Đơn hàng mới",
-            "manual_pending": "Đơn chờ giao thủ công",
-            "completed": "Đơn hàng đã hoàn tất",
-            "failed_refund": "Đơn lỗi / đã hoàn tiền",
-            "reconciliation_needed": "Đơn cần đối soát",
+            "new": "🆕 Đơn hàng mới",
+            "manual_pending": "📦 Đơn hàng chờ giao thủ công",
+            "completed": "✅ Đơn hàng đã hoàn tất",
+            "failed_refund": "⚠️ Đơn lỗi / đã hoàn tiền",
+            "reconciliation_needed": "🔍 Đơn cần đối soát",
         }
-        title = event_labels.get(resolved_event, "Cập nhật đơn hàng")
+        mode_labels = {
+            "manual": "Giao thủ công",
+            "inventory": "Kho tự quản",
+            "supplier": "Nguồn cung tự động",
+            "unconfigured": "Chưa cấu hình",
+        }
+        status_labels = {
+            "pending": "Chờ xử lý ⏳",
+            "processing": "Đang xử lý 🔄",
+            "completed": "Hoàn tất ✅",
+            "failed": "Thất bại ❌",
+            "refunded": "Đã hoàn tiền ↩️",
+        }
+        title = event_labels.get(resolved_event, "📋 Cập nhật đơn hàng")
+        mode_text = mode_labels.get(order.fulfillment_mode, order.fulfillment_mode)
+        status_text = status_labels.get(order.status, order.status.replace("_", " ").title())
         lines = [
-            f"[{shop_name}] {title}",
-            f"Mã đơn: {order.order_code}",
-            f"Sản phẩm: {product_name} (x{order.quantity})",
-            f"Tổng tiền: {amount_str}",
-            f"Chế độ: {order.fulfillment_mode} | Trạng thái: {order.status}",
-            f"Khách hàng ID: {order.telegram_user_id}",
+            title,
+            "",
+            f"🆔 Mã đơn: {order.order_code}",
+            f"🛍 Sản phẩm: {product_name} × {order.quantity}",
+            f"💰 Tổng tiền: {amount_str}",
+            f"🚚 Hình thức: {mode_text}",
+            f"📊 Trạng thái: {status_text}",
+            f"👤 Khách hàng ID: {order.telegram_user_id}",
         ]
         if order.error_code:
-            lines.append(f"Mã lỗi: {order.error_code}")
+            lines.append(f"⚠️ Mã lỗi: {order.error_code}")
+        if resolved_event == "manual_pending":
+            lines.extend(["", "👉 Vui lòng vào /admin hoặc Web quản trị để bàn giao đơn."])
+        elif resolved_event == "reconciliation_needed":
+            lines.extend(["", "👉 Vui lòng kiểm tra đối soát trong Web quản trị trước khi xử lý."])
         text = "\n".join(lines)
 
     return await _send_safe(sender, scope.bot_id, owner_chat_id, text)
@@ -619,5 +865,7 @@ __all__ = [
     "deliver_order_telegram",
     "notify_customer_event",
     "notify_owner_event",
+    "render_completion_html_chunks",
     "render_completion_message",
+    "support_contact_line",
 ]

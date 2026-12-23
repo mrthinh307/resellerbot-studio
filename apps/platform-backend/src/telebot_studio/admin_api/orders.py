@@ -519,7 +519,9 @@ def install_order_routes(
             order_code=receipt.order_code,
             status=receipt.status,
             refunded_vnd=str(receipt.refunded_vnd),
-            transaction_id=str(receipt.transaction_id),
+            transaction_id=str(receipt.transaction_id)
+            if receipt.transaction_id is not None
+            else "",
             recovered_cost_vnd=str(receipt.recovered_cost_vnd),
             version=receipt.version,
             replayed=receipt.replayed,

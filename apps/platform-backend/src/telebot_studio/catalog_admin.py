@@ -84,7 +84,7 @@ def product_description(value: str) -> str:
 def product_price_vnd(value: int | str) -> int:
     return _bounded_int(
         value,
-        minimum=1,
+        minimum=0,
         maximum=2**63 - 1,
         max_digits=19,
         error_message="Invalid product price",

@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from telebot_studio.config import BACKEND_ROOT
 
-LATEST_MIGRATION_REVISION = "0016_out_of_stock_visibility"
+LATEST_MIGRATION_REVISION = "0017_allow_zero_price"
 _MIGRATION_LOCK_KEY = 734219851
 
 

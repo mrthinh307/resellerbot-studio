@@ -1,3 +1,4 @@
+import html
 import json
 from datetime import UTC, datetime
 from typing import Any
@@ -35,6 +36,7 @@ from telebot_studio.db.models import CatalogProduct, CheckoutSession
 from telebot_studio.db.wallets import get_balance
 from telebot_studio.security.secrets import SecretCipher
 from telebot_studio.store.money import MAX_QUANTITY
+from telebot_studio.store.notifications import support_contact_line
 from telebot_studio.store.requirements import RequirementField, mask_requirement_answers
 from telebot_studio.store.scope import StoreScope
 from telebot_studio.user_language import SUPPORTED_LANGUAGES, LanguagePreferences
@@ -121,21 +123,33 @@ def _render_confirm_screen(
         for key, value in draft.masked_answers.items():
             formatted = ", ".join(str(v) for v in value) if isinstance(value, list) else str(value)
             lines.append(f"• {key}: {formatted}")
-    lines.extend(("", labels["choose_payment"]))
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text=labels["pay_wallet_btn"], callback_data=f"co:ok:{draft.id}"
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text=labels["pay_now_btn"], callback_data=f"co:paynow:{draft.id}"
-                )
-            ],
-        ]
-    )
+    if draft.total_vnd == 0:
+        lines.extend(("", labels["confirm_free_order"]))
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text=labels["confirm_free_btn"], callback_data=f"co:ok:{draft.id}"
+                    )
+                ]
+            ]
+        )
+    else:
+        lines.extend(("", labels["choose_payment"]))
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text=labels["pay_wallet_btn"], callback_data=f"co:ok:{draft.id}"
+                    )
+                ],
+                [
+                    InlineKeyboardButton(
+                        text=labels["pay_now_btn"], callback_data=f"co:paynow:{draft.id}"
+                    )
+                ],
+            ]
+        )
     return "\n".join(lines), kb
 
 
@@ -356,21 +370,27 @@ async def handle_checkout_callback(
             if receipt.fulfillment_mode == "manual"
             else "delivery_auto"
         )
+        product_name = receipt.product_name_vi if lang == "vi" else receipt.product_name_en
+        support_line = support_contact_line(lang, bot_context.telegram_support_handles)
         lines = [
-            labels["order_created"],
-            f"{labels['order_code']}: {receipt.order_code}",
-            f"{labels['product']}: "
-            f"{receipt.product_name_vi if lang == 'vi' else receipt.product_name_en}",
-            f"{labels['quantity']}: {receipt.quantity}",
-            f"{labels['total']}: {total_text}",
-            f"{labels['balance_after']}: {bal_text}",
+            f"<b>{html.escape(labels['order_created'], quote=False)}</b>",
             "",
-            labels[note_key],
+            f"🆔 {html.escape(labels['order_code'], quote=False)}: "
+            f"<code>{html.escape(receipt.order_code, quote=False)}</code>",
+            f"🛍 {html.escape(labels['product'], quote=False)}: "
+            f"{html.escape(product_name, quote=False)} × {receipt.quantity}",
+            f"💰 {html.escape(labels['total'], quote=False)}: "
+            f"{html.escape(total_text, quote=False)}",
+            f"💳 {html.escape(labels['balance_after'], quote=False)}: "
+            f"{html.escape(bal_text, quote=False)}",
+            "",
+            html.escape(labels[note_key], quote=False),
+            html.escape(support_line, quote=False),
         ]
         if receipt.replayed:
-            lines.append(labels["replayed_note"])
+            lines.append(f"ℹ️ {html.escape(labels['replayed_note'], quote=False)}")
         if isinstance(callback.message, Message):
-            await callback.message.edit_text("\n".join(lines), reply_markup=None, parse_mode=None)
+            await callback.message.edit_text("\n".join(lines), reply_markup=None, parse_mode="HTML")
         return
 
     await callback.answer(_checkout_error(lang, "default"), show_alert=True)

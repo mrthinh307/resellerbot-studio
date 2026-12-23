@@ -495,7 +495,7 @@ const messages = {
   "products.insertEmojiVietnamese": "Chèn emoji vào tên tiếng Việt",
   "products.priceVnd": "Giá (VND)",
   "products.priceWholeNumber": "Nhập số nguyên VND.",
-  "products.validPrice": "Nhập giá VND là số nguyên hợp lệ, tối thiểu 1.",
+  "products.validPrice": "Nhập giá VND là số nguyên hợp lệ, tối thiểu 0.",
   "products.invalidDisplayOrder": "Thứ tự hiển thị phải là số nguyên từ 0 đến 2.147.483.647.",
   "products.lowerNumbersFirst": "Số nhỏ hơn sẽ được hiển thị trước.",
   "products.enterName": "Nhập tên sản phẩm bằng cả tiếng Anh và tiếng Việt (từ 1 đến 120 ký tự).",

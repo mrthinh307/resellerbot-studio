@@ -48,6 +48,13 @@ def _require_positive_int64(value: object, name: str) -> int:
     return number
 
 
+def _require_non_negative_int64(value: object, name: str) -> int:
+    number = _require_strict_int(value, name)
+    if number < 0 or number > INT64_MAX:
+        raise MoneyValidationError(f"{name} must be between 0 and {INT64_MAX}.")
+    return number
+
+
 def normalize_base_currency(value: object) -> BaseCurrency:
     if isinstance(value, str):
         candidate = value.strip().lower()
@@ -117,19 +124,19 @@ def quote(
     rate: int,
     variant_price_vnd: int | None = None,
 ) -> MoneyQuote:
-    base_price = _require_positive_int64(unit_price_vnd, "unit_price_vnd")
+    base_price = _require_non_negative_int64(unit_price_vnd, "unit_price_vnd")
     qty = _require_strict_int(quantity, "quantity")
     if qty < 1 or qty > MAX_QUANTITY:
         raise MoneyValidationError(f"quantity must be between 1 and {MAX_QUANTITY}.")
     exchange_rate = _require_positive_int64(rate, "rate")
 
     if variant_price_vnd is not None:
-        effective_unit = _require_positive_int64(variant_price_vnd, "variant_price_vnd")
+        effective_unit = _require_non_negative_int64(variant_price_vnd, "variant_price_vnd")
     else:
         effective_unit = base_price
 
     total_vnd = effective_unit * qty
-    if total_vnd <= 0 or total_vnd > INT64_MAX:
+    if total_vnd < 0 or total_vnd > INT64_MAX:
         raise MoneyValidationError("total_vnd exceeds signed 64-bit integer range.")
 
     normalized_base = normalize_base_currency(base_currency)

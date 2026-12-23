@@ -46,6 +46,7 @@ from telebot_studio.store.notifications import (
     deliver_order_telegram,
     notify_customer_event,
     notify_owner_event,
+    render_completion_html_chunks,
     render_completion_message,
 )
 from telebot_studio.store.refunds import refund_order
@@ -62,7 +63,10 @@ class _FakeTelegramSender:
         self.sent: list[tuple[int, int, str]] = []
         self._fail_sequence = list(fail_sequence or [])
 
-    async def send_message(self, bot_id: int, chat_id: int, text: str) -> None:
+    async def send_message(
+        self, bot_id: int, chat_id: int, text: str, *, parse_mode: str | None = None
+    ) -> None:
+        del parse_mode
         if self._fail_sequence:
             exc = self._fail_sequence.pop(0)
             if exc is not None:
@@ -784,6 +788,49 @@ class FulfillmentTests(IsolatedAsyncioTestCase):
             self.assertLessEqual(len(part), 3800)
             self.assertTrue(part.startswith(f"[{idx}/{len(parts)}]"))
 
+        # Single-message HTML delivery puts header, <blockquote>, and support handle together.
+        single_chunks = render_completion_html_chunks(
+            templates=None,
+            locale="vi",
+            shop_name="MyShop",
+            order_code="ORD-HTML-0",
+            product_name="Gói <VIP> & Pro",
+            answers=None,
+            delivered_items=None,
+            receipt_text="user@mail.com | P@ss<1>&2",
+            support_handles=("shop_admin",),
+        )
+        self.assertEqual(len(single_chunks), 1)
+        self.assertIn("<b>✅ Đơn hàng đã hoàn tất</b>", single_chunks[0])
+        self.assertIn("<code>ORD-HTML-0</code>", single_chunks[0])
+        self.assertIn("Gói &lt;VIP&gt; &amp; Pro", single_chunks[0])
+        self.assertIn(
+            "<blockquote>📋 Thông tin bàn giao:\nuser@mail.com | P@ss&lt;1&gt;&amp;2</blockquote>",
+            single_chunks[0],
+        )
+        self.assertIn("@shop_admin", single_chunks[0])
+
+        # Multi-part HTML delivery keeps <blockquote> tags balanced and entities intact.
+        html_chunks = render_completion_html_chunks(
+            templates=None,
+            locale="vi",
+            shop_name="MyShop",
+            order_code="ORD-HTML-1",
+            product_name="Gói <VIP> & Pro",
+            answers=None,
+            delivered_items=None,
+            receipt_text="user@mail.com | P@ss<1>&2\n" + ("line-abc-123\n" * 400),
+            support_handles=("shop_admin",),
+            limit=3800,
+        )
+        self.assertGreater(len(html_chunks), 1)
+        self.assertIn("<b>✅ Đơn hàng đã hoàn tất</b>", html_chunks[0])
+        self.assertTrue(any("P@ss&lt;1&gt;&amp;2" in chunk for chunk in html_chunks))
+        self.assertIn("@shop_admin", html_chunks[-1])
+        for chunk in html_chunks:
+            self.assertLessEqual(len(chunk), 3800)
+            self.assertEqual(chunk.count("<blockquote>"), chunk.count("</blockquote>"))
+
     async def test_reconcile_supplier_order_complete_and_reject(self) -> None:
         sessions, cipher, scope, (_, source_id, _, _, prod_sup_id) = await self._setup_env(
             "reconcile_sup.db"
@@ -1004,3 +1051,49 @@ class FulfillmentTests(IsolatedAsyncioTestCase):
         dep_outcome = await notify_customer_event(sessions, sender, scope, f"deposit:{ev_id}")
         self.assertEqual(dep_outcome.status, "completed")
         self.assertIn("50.000", sender.sent[-1][2])
+
+        # Refund notification includes order code and product line.
+        ref_outcome = await notify_customer_event(sessions, sender, scope, f"refund:{order_id}")
+        self.assertEqual(ref_outcome.status, "completed")
+        self.assertIn("🛍 Sản phẩm:", sender.sent[-1][2])
+        self.assertIn("Hoàn tiền đơn hàng", sender.sent[-1][2])
+
+        # Refunding a 0 VND free order succeeds without posting a zero ledger entry.
+        async with sessions.begin() as session:
+            await get_or_create_wallet(session, scope, 7001)
+            free_order = Order(
+                bot_id=scope.bot_id,
+                order_code="ORD-FREE-1",
+                confirmation_id="conf-free-1",
+                telegram_user_id=7001,
+                product_id_snapshot=1,
+                product_name_vi="Quà miễn phí",
+                product_name_en="Free gift",
+                fulfillment_mode="manual",
+                source_origin="own",
+                quantity=1,
+                unit_price_vnd=0,
+                total_vnd=0,
+                exchange_rate=25_000,
+                base_currency="locale_default",
+                display_currency="VND",
+                display_amount="0",
+                payment_channel="wallet_vnd",
+                locale="vi",
+                status="pending",
+                delivery_status="pending",
+            )
+            session.add(free_order)
+            await session.flush()
+            free_order_id = free_order.id
+        free_refund = await refund_order(
+            sessions,
+            scope,
+            order_id=free_order_id,
+            actor_kind="admin_web",
+            actor_id="1",
+            reason="cancelled",
+            idempotency_key="ref-free-1",
+        )
+        self.assertEqual(free_refund.refunded_vnd, 0)
+        self.assertIsNone(free_refund.transaction_id)

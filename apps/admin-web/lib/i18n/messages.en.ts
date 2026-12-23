@@ -497,7 +497,7 @@ const messages = {
   "products.insertEmojiVietnamese": "Insert emoji into Vietnamese name",
   "products.priceVnd": "Price (VND)",
   "products.priceWholeNumber": "Enter a whole number in VND.",
-  "products.validPrice": "Enter a valid whole-number price of at least 1 VND.",
+  "products.validPrice": "Enter a valid whole-number price of at least 0 VND.",
   "products.invalidDisplayOrder": "Display order must be a whole number between 0 and 2,147,483,647.",
   "products.lowerNumbersFirst": "Lower numbers appear first.",
   "products.enterName": "Enter a product name in both English and Vietnamese (1 to 120 characters).",

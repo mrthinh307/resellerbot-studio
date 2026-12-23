@@ -297,7 +297,9 @@ class RuntimeTelegramSender:
             BotConfigRepository(session_factory) if session_factory is not None else None
         )
 
-    async def send_message(self, bot_id: int, chat_id: int, text: str) -> None:
+    async def send_message(
+        self, bot_id: int, chat_id: int, text: str, *, parse_mode: str | None = None
+    ) -> None:
         bot = self._bots.get(bot_id)
         if bot is None and self._runtime is not None:
             cached = self._runtime._bots.get(bot_id)
@@ -311,7 +313,7 @@ class RuntimeTelegramSender:
                     )
         if bot is None:
             raise RuntimeError(f"No active Telegram bot client for bot_id={bot_id}")
-        await bot.send_message(chat_id=chat_id, text=text, parse_mode=None)
+        await bot.send_message(chat_id=chat_id, text=text, parse_mode=parse_mode)
 
 
 @dataclass

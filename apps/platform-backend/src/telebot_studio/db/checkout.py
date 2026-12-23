@@ -24,6 +24,7 @@ from telebot_studio.db.models import (
     Order,
     SupplierPurchase,
     SupplierSource,
+    WalletTopup,
     WalletTransaction,
 )
 from telebot_studio.db.store_audit import record_store_audit
@@ -31,6 +32,7 @@ from telebot_studio.db.store_jobs import enqueue
 from telebot_studio.db.wallets import (
     InsufficientBalanceError,
     WalletError,
+    get_balance,
     get_or_create_wallet,
     lock_bot_for_store,
     post_entry,
@@ -663,7 +665,20 @@ async def cancel_checkout(
             .values(status="cancelled", updated_at=current_time)
             .execution_options(synchronize_session=False)
         )
-        return result.rowcount == 1
+        if result.rowcount == 1:
+            await session.execute(
+                update(WalletTopup)
+                .where(
+                    WalletTopup.bot_id == scope.bot_id,
+                    WalletTopup.request_key == f"paynow:{confirmation_id}",
+                    WalletTopup.telegram_user_id == uid,
+                    WalletTopup.status == "pending",
+                )
+                .values(status="cancelled")
+                .execution_options(synchronize_session=False)
+            )
+            return True
+        return False
 
 
 async def set_prompt_message_id(
@@ -754,6 +769,9 @@ async def prepare_pay_now_checkout(
         except InvalidRequirementAnswerError as exc:
             raise CheckoutError(exc.code, str(exc)) from None
 
+        if int(row.total_vnd) <= 0:
+            raise CheckoutError("invalid_amount", "Free orders do not require bank transfer.")
+
         request_key = f"paynow:{confirmation_id}"
         try:
             topup = await create_topup_in_session(
@@ -772,6 +790,15 @@ async def prepare_pay_now_checkout(
         if extended_expiry > _as_utc(row.expires_at):
             row.expires_at = extended_expiry
             row.updated_at = current_time
+        if topup.status == "pending":
+            await enqueue(
+                session,
+                scope,
+                kind="topup_expire",
+                ref_id=str(topup.topup_id),
+                dedup_key=f"topup_expire:{topup.topup_id}",
+                available_at=topup.expires_at,
+            )
         await session.flush()
         return topup
 
@@ -938,22 +965,28 @@ async def confirm_wallet_purchase(
         if order is None:
             raise CheckoutError("order_code_exhausted", "Could not allocate a unique order code.")
 
-        try:
-            ledger_receipt = await post_entry(
-                session,
-                scope,
-                uid,
-                kind="purchase",
-                delta_vnd=-total_vnd,
-                idempotency_key=f"order:purchase:{order.id}",
-                ref_type="order",
-                ref_id=str(order.id),
-                actor_kind="customer",
-                actor_id=str(uid),
-                reason=order.order_code,
-            )
-        except InsufficientBalanceError:
-            raise CheckoutError("insufficient_balance", "Insufficient wallet balance.") from None
+        if total_vnd > 0:
+            try:
+                ledger_receipt = await post_entry(
+                    session,
+                    scope,
+                    uid,
+                    kind="purchase",
+                    delta_vnd=-total_vnd,
+                    idempotency_key=f"order:purchase:{order.id}",
+                    ref_type="order",
+                    ref_id=str(order.id),
+                    actor_kind="customer",
+                    actor_id=str(uid),
+                    reason=order.order_code,
+                )
+            except InsufficientBalanceError:
+                raise CheckoutError(
+                    "insufficient_balance", "Insufficient wallet balance."
+                ) from None
+            balance_after_vnd = ledger_receipt.balance_after_vnd
+        else:
+            balance_after_vnd = await get_balance(session, scope, uid)
 
         if mode == "inventory":
             try:
@@ -1041,6 +1074,17 @@ async def confirm_wallet_purchase(
 
         cs.status = "confirmed"
         cs.updated_at = current_time
+        await session.execute(
+            update(WalletTopup)
+            .where(
+                WalletTopup.bot_id == scope.bot_id,
+                WalletTopup.request_key == f"paynow:{confirmation_id}",
+                WalletTopup.telegram_user_id == uid,
+                WalletTopup.status == "pending",
+            )
+            .values(status="cancelled")
+            .execution_options(synchronize_session=False)
+        )
         await record_store_audit(
             session,
             scope,
@@ -1054,7 +1098,7 @@ async def confirm_wallet_purchase(
 
         return _receipt_from_order(
             order,
-            balance_after_vnd=ledger_receipt.balance_after_vnd,
+            balance_after_vnd=balance_after_vnd,
             replayed=False,
         )
 

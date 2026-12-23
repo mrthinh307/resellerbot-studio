@@ -440,13 +440,15 @@ WALLET_TEXT = {
         "amount": "Số tiền chính xác",
         "transfer_code": "Nội dung chuyển khoản",
         "expires_at": "Hết hạn lúc",
+        "expires_in": "Hết hạn sau {minutes} phút",
+        "expired": "Đã hết hạn",
         "topup_note": (
-            "Số dư sẽ được tự động cộng sau khi hệ thống nhận được chuyển khoản "
+            "✅ Số dư sẽ được tự động cộng sau khi hệ thống nhận được chuyển khoản "
             "đúng số tiền và nội dung."
         ),
         "status_label": "Trạng thái",
         "topup_not_found": "Không tìm thấy yêu cầu nạp tiền.",
-        "topup_status_msg": "Mã: {code}\nTrạng thái: {status}\nSố tiền: {amount}",
+        "topup_status_msg": "📌 Mã: {code}\n📊 Trạng thái: {status}\n💰 Số tiền: {amount}",
         "kind_deposit": "Nạp tiền",
         "kind_purchase": "Mua hàng",
         "kind_refund": "Hoàn tiền",
@@ -483,13 +485,15 @@ WALLET_TEXT = {
         "amount": "Exact amount",
         "transfer_code": "Transfer memo",
         "expires_at": "Expires at",
+        "expires_in": "Expires in {minutes} min",
+        "expired": "Expired",
         "topup_note": (
-            "Your balance will be credited automatically once the transfer with "
+            "✅ Your balance will be credited automatically once the transfer with "
             "the exact amount and memo is received."
         ),
         "status_label": "Status",
         "topup_not_found": "Top-up request not found.",
-        "topup_status_msg": "Code: {code}\nStatus: {status}\nAmount: {amount}",
+        "topup_status_msg": "📌 Code: {code}\n📊 Status: {status}\n💰 Amount: {amount}",
         "kind_deposit": "Deposit",
         "kind_purchase": "Purchase",
         "kind_refund": "Refund",
@@ -513,11 +517,13 @@ CHECKOUT_TEXT = {
         "subtotal": "Thành tiền",
         "current_balance": "Số dư ví hiện tại",
         "choose_payment": "Vui lòng chọn phương thức thanh toán:",
+        "confirm_free_order": "Đơn hàng miễn phí — bấm Xác nhận để hoàn tất:",
         "confirm_btn": "✅ Xác nhận mua",
+        "confirm_free_btn": "✅ Xác nhận",
         "pay_wallet_btn": "💰 Thanh toán qua ví",
         "pay_now_btn": "💵 Thanh toán ngay",
         "pay_now_note": (
-            "Sau khi chuyển khoản đúng số tiền và nội dung, hệ thống sẽ tự động "
+            "✅ Sau khi chuyển khoản đúng số tiền và nội dung, hệ thống sẽ tự động "
             "thanh toán và xử lý đơn hàng ngay cho bạn."
         ),
         "invalid_quantity_range": (
@@ -528,18 +534,18 @@ CHECKOUT_TEXT = {
         "cancelled": "Đã hủy phiên đặt hàng.",
         "confirm_title": "📊 Xác nhận đơn hàng",
         "inputs_label": "Thông tin nhận hàng",
-        "order_created": "✅ Đặt hàng thành công!",
+        "order_created": "✅ Đặt hàng thành công",
         "order_code": "Mã đơn",
         "balance_after": "Số dư còn lại",
         "delivery_auto": (
-            "Đơn hàng đang được xử lý để bàn giao tự động. "
+            "⚡ Đơn hàng đang được hệ thống xử lý và sẽ tự động gửi cho bạn ngay. "
             "Bạn có thể xem lại trong mục Lịch sử mua."
         ),
         "delivery_manual": (
-            "Đơn hàng đang chờ cửa hàng xử lý giao thủ công. "
-            "Bạn sẽ nhận được thông báo khi hoàn tất."
+            "🕒 Đơn hàng đang chờ cửa hàng xử lý và giao thủ công. "
+            "Bạn sẽ nhận được thông báo ngay khi hoàn tất."
         ),
-        "delivery_completed": "Đơn hàng đã hoàn tất!",
+        "delivery_completed": "✅ Đơn hàng đã hoàn tất!",
         "replayed_note": "(Đơn hàng đã được ghi nhận trước đó.)",
         "prompt_help": "Trả lời tin nhắn này hoặc gửi /cancel để hủy.",
         "field_prompts": {
@@ -583,11 +589,13 @@ CHECKOUT_TEXT = {
         "subtotal": "Subtotal",
         "current_balance": "Current wallet balance",
         "choose_payment": "Please choose a payment method:",
+        "confirm_free_order": "Free order — tap Confirm to complete:",
         "confirm_btn": "✅ Confirm purchase",
+        "confirm_free_btn": "✅ Confirm",
         "pay_wallet_btn": "💰 Pay with wallet",
         "pay_now_btn": "💵 Pay now",
         "pay_now_note": (
-            "Once your transfer matches the exact amount and memo, the system will "
+            "✅ Once your transfer matches the exact amount and memo, the system will "
             "automatically pay and process your order."
         ),
         "invalid_quantity_range": (
@@ -598,17 +606,18 @@ CHECKOUT_TEXT = {
         "cancelled": "Checkout cancelled.",
         "confirm_title": "📊 Order Confirmation",
         "inputs_label": "Order details",
-        "order_created": "✅ Order placed!",
+        "order_created": "✅ Order Placed",
         "order_code": "Order code",
         "balance_after": "Remaining balance",
         "delivery_auto": (
-            "Your order is being processed for delivery. You can check it in Purchase History."
+            "⚡ Your order is being processed and will be delivered automatically shortly. "
+            "You can check it in Purchase History."
         ),
         "delivery_manual": (
-            "Your order is awaiting manual fulfillment by the store. "
-            "You will be notified once completed."
+            "🕒 Your order is awaiting manual delivery by our team. "
+            "You will be notified as soon as it is ready."
         ),
-        "delivery_completed": "Your order is complete!",
+        "delivery_completed": "✅ Your order is complete!",
         "replayed_note": "(This order was already confirmed.)",
         "prompt_help": "Reply to this message or send /cancel to stop.",
         "field_prompts": {

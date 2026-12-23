@@ -1,5 +1,6 @@
 import html
-from datetime import UTC
+import math
+from datetime import UTC, datetime
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType, MessageEntityType
@@ -19,13 +20,43 @@ from telebot_studio.bot.keyboards import back_button
 from telebot_studio.bot.localization import STORE_DISABLED_TEXT, WALLET_TEXT, catalog_price
 from telebot_studio.bot.messages import edit_screen
 from telebot_studio.db.banking import TopupError
-from telebot_studio.db.models import WalletTopup
+from telebot_studio.db.models import CheckoutSession, WalletTopup
+from telebot_studio.db.store_jobs import enqueue
 from telebot_studio.store.scope import INT64_MAX, StoreScope
 from telebot_studio.store.topups import TopupInstructions, build_sepay_qr_url, create_topup
 from telebot_studio.store.wallet import WalletService
 from telebot_studio.user_language import SUPPORTED_LANGUAGES, LanguagePreferences
 
 HISTORY_PAGE_SIZE = 8
+_TOPUP_STATUS_ICONS = {
+    "pending": "⏳",
+    "paid": "✅",
+    "expired": "⌛",
+    "cancelled": "❌",
+}
+
+
+def _format_status(status: str) -> str:
+    raw = (status or "").strip()
+    label = raw.replace("_", " ").title() or "Unknown"
+    icon = _TOPUP_STATUS_ICONS.get(raw.lower(), "ℹ️")
+    return f"{label} {icon}"
+
+
+def _format_expiry(expires_at: datetime | None, lang: str, *, now: datetime | None = None) -> str:
+    labels = WALLET_TEXT[_lang(lang)]
+    if expires_at is None:
+        return ""
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    current = now if now is not None else datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    remaining_seconds = (expires_at - current).total_seconds()
+    if remaining_seconds <= 0:
+        return labels["expired"]
+    minutes = max(1, math.ceil(remaining_seconds / 60))
+    return labels["expires_in"].format(minutes=minutes)
 
 
 def _lang(value: str | None) -> str:
@@ -215,6 +246,7 @@ async def handle_wallet_callback(
             await callback.answer(labels["topup_not_found"], show_alert=True)
             return
         topup_id = int(raw_id)
+        product_line = ""
         async with session_factory() as session:
             row = await session.scalar(
                 select(WalletTopup).where(
@@ -223,6 +255,19 @@ async def handle_wallet_callback(
                     WalletTopup.telegram_user_id == callback.from_user.id,
                 )
             )
+            if row is not None and row.request_key.startswith("paynow:"):
+                confirmation_id = row.request_key.removeprefix("paynow:")
+                cs = await session.scalar(
+                    select(CheckoutSession).where(
+                        CheckoutSession.bot_id == store_scope.bot_id,
+                        CheckoutSession.confirmation_id == confirmation_id,
+                        CheckoutSession.telegram_user_id == callback.from_user.id,
+                    )
+                )
+                if cs is not None:
+                    product_name = cs.product_name_en if lang == "en" else cs.product_name_vi
+                    product_label = "Product" if lang == "en" else "Sản phẩm"
+                    product_line = f"🛍 {product_label}: {product_name} × {cs.quantity}"
         if row is None:
             await callback.answer(labels["topup_not_found"], show_alert=True)
             return
@@ -232,9 +277,28 @@ async def handle_wallet_callback(
             base_currency=bot_context.base_currency,
             rate=bot_context.usd_to_vnd_rate,
         )
-        msg = labels["topup_status_msg"].format(
-            code=row.full_code, status=row.status, amount=amount_text
-        )
+        status_text = _format_status(row.status)
+        if product_line:
+            base_msg = labels["topup_status_msg"].format(
+                code=row.full_code, status=status_text, amount=amount_text
+            )
+            first_line, _, rest = base_msg.partition("\n")
+            msg = f"{first_line}\n{product_line}\n{rest}"
+            if len(msg) > 200:
+                budget = 200 - len(first_line) - len(rest) - 6
+                suffix = f" × {cs.quantity}" if cs is not None else ""
+                product_label = "Product" if lang == "en" else "Sản phẩm"
+                name_budget = max(8, budget - len(f"🛍 {product_label}: ") - len(suffix))
+                short_name = (
+                    (cs.product_name_en if lang == "en" else cs.product_name_vi)[:name_budget]
+                    if cs is not None
+                    else ""
+                )
+                msg = (f"{first_line}\n🛍 {product_label}: {short_name}…{suffix}\n{rest}")[:200]
+        else:
+            msg = labels["topup_status_msg"].format(
+                code=row.full_code, status=status_text, amount=amount_text
+            )
         await callback.answer(msg, show_alert=True)
         return
 
@@ -258,17 +322,16 @@ async def send_topup_instructions_with_qr(
         base_currency=bot_context.base_currency,
         rate=bot_context.usd_to_vnd_rate,
     )
-    expires_text = _format_ts(instr.expires_at)
+    expires_text = _format_expiry(instr.expires_at, lang)
     lines = [
         f"<b>{html.escape(labels['topup_header'])}</b>",
         "",
-        f"{html.escape(labels['bank_code'])}: {html.escape(instr.bank_code)}",
-        f"{html.escape(labels['account_number'])}: <code>{html.escape(instr.account_number)}</code>",
-        f"{html.escape(labels['account_name'])}: {html.escape(instr.account_name)}",
-        f"{html.escape(labels['amount'])}: <b>{html.escape(amount_text)}</b>",
-        f"{html.escape(labels['transfer_code'])}: <code>{html.escape(instr.full_code)}</code>",
-        f"{html.escape(labels['status_label'])}: {html.escape(instr.status)}",
-        f"{html.escape(labels['expires_at'])}: {html.escape(expires_text)}",
+        f"🏛 {html.escape(labels['bank_code'])}: {html.escape(instr.bank_code)}",
+        f"💳 {html.escape(labels['account_number'])}: <code>{html.escape(instr.account_number)}</code>",
+        f"💰 {html.escape(labels['amount'])}: <b>{html.escape(amount_text)}</b>",
+        f"📌 {html.escape(labels['transfer_code'])}: <code>{html.escape(instr.full_code)}</code>",
+        f"📊 {html.escape(labels['status_label'])}: {html.escape(_format_status(instr.status))}",
+        f"⏱ {html.escape(expires_text)}",
         "",
         html.escape(note_text or labels["topup_note"]),
     ]
@@ -332,6 +395,17 @@ async def handle_topup_amount_reply(
         err_text = labels["errors"].get(exc.code, labels["errors"]["default"])
         await message.answer(err_text, parse_mode=None)
         return
+
+    if instr.status == "pending":
+        async with session_factory.begin() as session:
+            await enqueue(
+                session,
+                store_scope,
+                kind="topup_expire",
+                ref_id=str(instr.topup_id),
+                dedup_key=f"topup_expire:{instr.topup_id}",
+                available_at=instr.expires_at,
+            )
 
     await send_topup_instructions_with_qr(message, instr, lang, bot_context)
 
