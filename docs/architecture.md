@@ -61,7 +61,6 @@ Tenant Owner ──► Admin Portal (Bot Switcher + A-Z Setup + Catalog + Orders
 - **Tenants & users**: `tenants` represent customer workspaces (`id`, `slug`, `name`, `status`, `max_bots`). `platform_users` stores DB-backed credentials with roles `super_admin` and `tenant_owner` (`tenant_id` nullable for `super_admin`).
 - **Bots & settings**: `bots` (`id`, `tenant_id`, `name`, `slug`, `bot_token_encrypted`, `telegram_bot_id`, `telegram_username`, `owner_telegram_id`, `status`, `webhook_secret`, `enabled_modules`) and 1-to-1 `bot_settings` hold branding, banner, support contacts, channel/topic enforcement, markup rules, currency mode, notification switches, and bilingual completion templates.
 - **Per-bot scoping**: `catalog_categories`, `catalog_products`, `catalog_admin_audit`, and future store tables (`supplier_sources`, `bot_wallets`, `orders`) carry `bot_id` foreign keys and indexed filters. `user_preferences` uses a composite primary key `(bot_id, telegram_user_id)` so the same Telegram user interacting with multiple platform bots maintains isolated language and account state.
-- **Flagship migration**: Existing single-bot data for **SUPER MAX STORE** is migrated cleanly into **Tenant #1 / Bot #1** (`bot_id = 1`).
 
 ### 2. Core + Plug-in Modules separation
 

@@ -1,6 +1,6 @@
 # Telegram Admin Implementation Plan
 
-Milestone 1 shipped in Telegram. Admin Web is now the planned product management interface. The paths below describe the repository at the time this plan was written.
+Milestone 1 shipped in Telegram. Admin Web is now the planned product management interface. File references describe the backend at the time this plan was written.
 
 **Goal:** Let the owner manage categories and products from a private Telegram chat and verify changes through the customer catalog.
 
@@ -24,7 +24,7 @@ Owner flow: `/admin` → **Categories** → **Add category** or select an existi
 
 ### Task 1 — Restrict admin access
 
-**Files:** `supermax_store/config.py`, `.env.example`, `supermax_store/__main__.py`, `supermax_store/bot/dispatcher.py`, new `supermax_store/bot/routers/admin.py`, `supermax_store/bot/keyboards.py`, `supermax_store/bot/localization.py`, and new `tests/test_admin.py`.
+**Files:** Backend configuration and polling entry point, `.env.example`, the Telegram dispatcher, admin router, keyboard and localization modules, and `tests/test_admin.py`.
 
 - [ ] Load the owner ID at startup and pass it to the dispatcher. Use a single authorization check for the admin router's message and callback paths.
 - [ ] Open the bilingual admin menu for the configured owner in private chat. Confirm that a regular user, a group request, an unset owner ID, and a forged admin callback cannot enter the flow or perform writes.
@@ -32,7 +32,7 @@ Owner flow: `/admin` → **Categories** → **Add category** or select an existi
 
 ### Task 2 — Manage categories and record changes
 
-**Files:** The admin router, keyboards, and localization from Task 1, new `supermax_store/catalog_admin.py`, `supermax_store/db/catalog.py`, `supermax_store/db/models.py`, a new revision under `migrations/versions/`, and `tests/test_admin.py`.
+**Files:** The admin router, keyboards, and localization from Task 1, the catalog admin service and repository, database models, an Alembic revision, and `tests/test_admin.py`.
 
 - [ ] Support listing and opening hidden and visible categories in the admin menu. Use display order and ID for stable pagination.
 - [ ] Collect and validate Vietnamese and English names after trimming whitespace. Require 1–120 characters per name. Accept a non-negative, 32-bit sort order and use `0` for new categories by default.

@@ -2,7 +2,7 @@
 
 ## Project Structure
 
-This repository is evolving from the single-bot **SUPER MAX STORE** into **ResellerBot Studio**, a commercializable, multi-tenant Telegram bot platform (SaaS) built around a **Bot Core + Plug-in Modules** architecture (starting with the Store module and External Supplier API integration, with **SUPER MAX STORE** operating as Tenant #1 / Bot #1). See the [project context](docs/project-context.md) and [architecture](docs/architecture.md).
+**ResellerBot Studio** is a multi-tenant SaaS platform for Telegram storefronts. Its **Bot Core + Plug-in Modules** architecture supports the Store module and external supplier integrations. See the [project context](docs/project-context.md) and [architecture](docs/architecture.md).
 
 - `apps/platform-backend/` owns the Python package, requirements, Alembic migrations, FastAPI Admin API, and unittest suite.
 - Inside `apps/platform-backend/src/resellerbot_studio/`, put Telegram handlers in `bot/routers/`, register them in `bot/dispatcher.py`, and keep localized text and keyboards in `bot/localization.py` and `bot/keyboards.py`.
@@ -37,6 +37,6 @@ Use Conventional Commits, for example `feat(bot): add Telegram onboarding and me
 
 - **Core vs. Modules**: Keep authentication, tenant management, bot lifecycle, settings, and multi-bot runtime generic inside Core; keep store-specific capabilities (catalog, supplier sync, wallet, orders) modular.
 - **Strict Tenant and Bot Isolation**: Every bot-scoped table, repository method, and Admin API endpoint MUST filter by `bot_id` and verify tenant ownership (or `super_admin` authorization). Never allow cross-tenant or cross-bot data access.
-- **No New Hardcoded Branding**: Never hardcode SUPER MAX STORE names, channels, or support handles in new code; read from per-bot settings (existing hardcoded copy is scheduled for removal in Milestone 3).
+- **Per-bot branding**. Read storefront names, channels, and support handles from each bot's settings.
 - **Secrets Protection**: Encrypt per-bot `BOT_TOKEN` and external supplier API keys at rest; never commit, log, or return raw secrets in API responses or client storage.
 - **Approval & Documentation**: For large or complex tasks (such as multi-milestone work, schema or architectural changes, or ambiguous requirements), propose the scope, affected files, and verification steps and wait for approval before changing code; seek fresh approval if the scope expands significantly. For routine, well-scoped tasks, plan and implement directly after the user's request without waiting for a separate plan-approval step. Update relevant documentation when behavior changes. Authorize Telegram chat administrators by numeric Telegram user ID. Keep tokens, customer data, and inventory secrets out of commits and logs.

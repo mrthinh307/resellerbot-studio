@@ -1,8 +1,8 @@
-# Nền tảng ResellerBot Studio
+# ResellerBot Studio
 
 [English](README.md)
 
-**ResellerBot Studio** là nền tảng SaaS cho nhiều cửa hàng thiết lập và vận hành bot bán hàng trên Telegram, cho phép người dùng vào Admin Portal tự thiết lập bot từ A–Z (kết nối BotFather, tùy biến thông tin & nội dung bot, đấu nối API bot nguồn bên ngoài, quản lý danh mục, sản phẩm và đơn hàng). **SUPER MAX STORE** đóng vai trò là **Tenant #1 / Bot #1** vận hành trên nền tảng.
+**ResellerBot Studio** là nền tảng SaaS đa tenant để vận hành cửa hàng trên Telegram. Qua Cổng quản trị, chủ cửa hàng có thể kết nối và tùy chỉnh bot, đồng bộ danh mục từ nhà cung cấp và tự động giao đơn.
 
 ## Tài liệu dự án
 
@@ -47,6 +47,8 @@ Trên macOS hoặc Linux, dùng `python3.13 -m venv .venv` và chạy các lện
 Khi nâng cấp bản cài đặt hiện có, gỡ gói `telebot-studio` khỏi môi trường ảo, chạy lại lệnh cài đặt ở trên và chuyển các lệnh khởi động tùy chỉnh sang `resellerbot_studio`.
 
 Nếu chưa có `.env`, sao chép `.env.example` thành `.env` ở gốc repo rồi điền `DATABASE_URL` (PostgreSQL / NeonDB), `APP_ENCRYPTION_KEY` và `BOT_TOKEN` từ BotFather. Bot áp dụng migration Alembic của backend trước khi bắt đầu polling.
+
+Khi triển khai, lấy khóa từ kho bí mật của môi trường triển khai và cấu hình qua biến `APP_ENCRYPTION_KEY`. Sao lưu khóa để có thể khôi phục dữ liệu.
 
 ```powershell
 .\.venv\Scripts\python.exe -m resellerbot_studio

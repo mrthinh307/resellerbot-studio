@@ -99,5 +99,5 @@ Check the **Dashboard Overview** (`GET /api/admin/bots/{bot_id}/overview`) `heal
 - **Pause safely**: To stop new purchases/top-ups during an incident, disable bank receiving in **Bot Config → Banking** and set the bot status to `paused` in **My Bots**. In-flight jobs and webhooks already accepted remain durable in the database.
 - **Never downgrade or wipe a live ledger**: Do **not** run `alembic downgrade` or truncate `wallet_transactions`, `orders`, `bank_events`, or `inventory_items` on production databases. Fix forward with a new migration or compensating ledger adjustment.
 - **Encryption key & DB backups**:
-  - Back up `APP_ENCRYPTION_KEY` in a separate secret vault. Losing or rotating it without re-encryption renders all stored `BOT_TOKEN`s, supplier API keys, SePay webhook secrets, inventory items, and encrypted order deliveries unreadable.
+  - Store `APP_ENCRYPTION_KEY` in the deployment's secret store and supply it through an environment variable. Back up the key for data recovery. Losing or rotating it without re-encryption renders all stored `BOT_TOKEN`s, supplier API keys, SePay webhook secrets, inventory items, and encrypted order deliveries unreadable.
   - Enable scheduled PostgreSQL point-in-time recovery (PITR) or encrypted daily dumps; verify restore on a disposable database periodically.
